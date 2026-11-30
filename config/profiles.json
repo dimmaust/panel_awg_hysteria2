@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "default_profile": "full",
+  "profiles": {
+    "full": ["amneziawg", "hysteria2", "mtproto"],
+    "hysteria": ["hysteria2"],
+    "amnezia": ["amneziawg"],
+    "mtproto": ["mtproto"]
+  },
+  "optional_components": {
+    "hysteria": ["mtproto"],
+    "amnezia": ["mtproto"]
+  }
+}
