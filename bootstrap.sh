@@ -3,12 +3,10 @@
 # telemt (MTProto), MTProxyL Reanimator + Zapret2, fail2ban. По этапам, с проверкой
 # фактического состояния после каждого.
 #
-#   git clone https://github.com/dimmaust/web_panel.git /root/awg-panel-src
-#   cd /root/awg-panel-src && sudo ./bootstrap.sh
-#
-#   Клон приватного репозитория с голого узла не читается без токена; надёжнее передать бандлом:
-#   git bundle create /tmp/web_panel.bundle main && scp его на узел && git clone /tmp/web_panel.bundle
-#   (полный рецепт — docs/deploy-aeza.md, §20.3).
+#   Для чистого VPS используйте online entrypoint из GitHub:
+#   curl -fsSL https://raw.githubusercontent.com/dimmaust/panel_awg_hysteria2/main/install-online.sh | sudo bash
+#   Он скачивает опубликованный checksum-verified bundle из GitHub Releases.
+#   Веб-панель всегда доступна напрямую по http://PUBLIC_IP:PANEL_PORT/login; SSH tunnel не используется.
 #
 #   sudo ./bootstrap.sh --check                 только чтение: отчёт по узлу, конфиги не меняются
 #   sudo ./bootstrap.sh --stage telemt          один этап (и его проверка)
