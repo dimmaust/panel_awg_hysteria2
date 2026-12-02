@@ -18,5 +18,3 @@ url.workspace = true
 rusqlite.workspace = true
 tar.workspace = true
 flate2.workspace = true
-
-\n

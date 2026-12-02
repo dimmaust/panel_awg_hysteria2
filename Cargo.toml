@@ -41,5 +41,3 @@ flate2 = "1"
 lto = "thin"
 codegen-units = 1
 strip = true
-
-\n

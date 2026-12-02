@@ -68,5 +68,3 @@ print(json.dumps({
     "mtproto_token_exposed": False,
 }, sort_keys=True))
 PY
-
-\n
