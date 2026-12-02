@@ -25,6 +25,12 @@ def test_online_installer_verifies_release_before_extracting_or_executing() -> N
     assert "member.uid != 0 or member.gid != 0" in INSTALLER
     assert "member.mode & 0o022" in INSTALLER
     assert "member.name" in INSTALLER and ".." in INSTALLER
+    nested_validation = INSTALLER.index('python3 - "$embedded"')
+    bootstrap = INSTALLER.index('bash "$INSTALL_DIR/bootstrap.sh" </dev/tty')
+    assert nested_validation < bootstrap
+    assert 'names != required' in INSTALLER
+    assert 'member.isfile()' in INSTALLER
+    assert 'member.uid != 0 or member.gid != 0' in INSTALLER[nested_validation:]
 
 
 def test_online_installer_refuses_to_overlay_existing_panel_state() -> None:

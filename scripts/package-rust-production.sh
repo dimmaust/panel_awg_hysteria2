@@ -49,7 +49,7 @@ install -m 0755 "$agent" "$package_dir/host-agent"
 install -m 0755 "$panel" "$package_dir/panel-web"
 ( cd "$package_dir" && sha256sum host-agent panel-web > SHA256SUMS )
 install -d "$(dirname "$OUTPUT")"
-tar -C "$package_dir" -czf "$OUTPUT" host-agent panel-web SHA256SUMS
+tar --owner=0 --group=0 --numeric-owner -C "$package_dir" -czf "$OUTPUT" host-agent panel-web SHA256SUMS
 (
     cd "$(dirname "$OUTPUT")"
     sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256"

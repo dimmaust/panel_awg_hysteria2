@@ -102,6 +102,7 @@ def test_release_packaging_checks_actual_pinned_rustc_and_glibc_239() -> None:
     assert 'requires $expected_rustc' in PACKAGE_SCRIPT
     assert "readelf --version-info" in PACKAGE_SCRIPT
     assert "SHA256SUMS" in PACKAGE_SCRIPT
+    assert "--owner=0 --group=0 --numeric-owner" in PACKAGE_SCRIPT
     assert "pkg-config --exists sqlite3" in PACKAGE_SCRIPT
     assert "libsqlite3-dev" in PACKAGE_SCRIPT
 

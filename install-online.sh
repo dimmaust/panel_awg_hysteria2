@@ -96,6 +96,29 @@ awk -v expected="$(basename "$embedded")" \
 (cd "$(dirname "$embedded")" && sha256sum --check --status "$(basename "$embedded").sha256") ||
     fail "embedded Rust release SHA-256 verification failed"
 
+# The inner release archive is extracted by the privileged bootstrap. Require
+# exactly the three expected root-owned regular files before handing it over.
+python3 - "$embedded" <<'PY'
+import sys
+import tarfile
+
+required = {"host-agent", "panel-web", "SHA256SUMS"}
+with tarfile.open(sys.argv[1], "r:gz") as bundle:
+    members = bundle.getmembers()
+    names = {member.name for member in members}
+    if names != required:
+        raise SystemExit(f"unexpected Rust release archive members: {sorted(names)}")
+    for member in members:
+        if not member.isfile():
+            raise SystemExit(f"non-regular Rust release member: {member.name!r}")
+        if member.uid != 0 or member.gid != 0:
+            raise SystemExit(f"Rust release member is not root-owned: {member.name!r}")
+        if member.mode & 0o022:
+            raise SystemExit(f"Rust release member is group/world writable: {member.name!r}")
+        if member.name in {"host-agent", "panel-web"} and member.mode & 0o111 == 0:
+            raise SystemExit(f"Rust executable lacks execute bits: {member.name!r}")
+PY
+
 printf '\nBundle verified and extracted to %s. Starting native bootstrap.\n' "$INSTALL_DIR"
 printf 'The bootstrap installs the full profile (AmneziaWG + Hysteria2 + MTProto), applies Ubuntu updates, and may require a reboot if the kernel changes.\n'
 printf 'The web panel will bind to loopback only; use the SSH tunnel printed at completion.\n\n'
