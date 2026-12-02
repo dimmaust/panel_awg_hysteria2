@@ -7,7 +7,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE="${AWG_PANEL_PROFILE:-full}"
-PANEL_BIND="${PANEL_BIND:-127.0.0.1}"
+readonly PANEL_BIND=0.0.0.0
 PANEL_PORT="${PANEL_PORT:-5000}"
 ADMIN_LOGIN="${ADMIN_LOGIN:-admin}"
 ADMIN_PASSWORD_FILE="${ADMIN_PASSWORD_FILE:-}"
@@ -30,7 +30,7 @@ feature-aware hiding/guarding for the reduced profiles. The bootstrap orchestrat
 may pass --defer-profile-engines while it provisions Hysteria2 and Telemt after
 the panel is started (Hysteria2 authentication depends on the panel endpoint).
 
-Environment: PANEL_BIND (default 127.0.0.1), PANEL_PORT (default 5000),
+Environment: PANEL_PORT (default 5000; public listener is fixed to 0.0.0.0),
 ADMIN_LOGIN (default admin), ADMIN_PASSWORD_FILE (required for a fresh database).
 EOF
 }
@@ -48,7 +48,7 @@ done
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || fail "run as root"
 [[ "$PROFILE" == full ]] || fail "profile '$PROFILE' is not production-supported yet; only full is safe until UI feature gating is implemented"
-[[ "$PANEL_BIND" == 127.0.0.1 || "$PANEL_BIND" == 0.0.0.0 ]] || fail "PANEL_BIND must be 127.0.0.1 or 0.0.0.0"
+[[ "$PANEL_BIND" == 0.0.0.0 ]] || fail "the production panel must listen on 0.0.0.0 for direct public-IP access"
 [[ "$PANEL_PORT" =~ ^[0-9]+$ ]] && (( PANEL_PORT >= 1 && PANEL_PORT <= 65535 )) || fail "invalid PANEL_PORT"
 [[ "$ADMIN_LOGIN" =~ ^[A-Za-z0-9_.@+-]{1,64}$ ]] || fail "ADMIN_LOGIN contains unsupported characters"
 [[ "$INTERFACE" =~ ^[A-Za-z0-9_-]{1,15}$ ]] || fail "INTERFACE must be a valid Linux interface name"
@@ -288,7 +288,7 @@ if grep -q '^ADMIN_PASSWORD=' "$ETC_DIR/panel.env"; then
 fi
 
 echo "Rust production panel installed and healthy."
-echo "Panel: http://${PANEL_BIND}:${PANEL_PORT}/ (firewall policy is operator-managed)"
+echo "Panel listener: ${PANEL_BIND}:${PANEL_PORT} (use the VPS public IP in a browser)"
 echo "Agent socket: $SOCKET ($SOCKET_META)"
 echo "Database: $DATA_DIR/panel.sqlite3"
 echo "Profile: $PROFILE"

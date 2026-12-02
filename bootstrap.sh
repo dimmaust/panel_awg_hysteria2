@@ -42,7 +42,8 @@ readonly LOG_FILE=/var/log/awg-panel-bootstrap.log
 
 # ---------------------------------------------------------------- параметры узла
 PANEL_PORT=${PANEL_PORT:-44090}
-PANEL_BIND=${PANEL_BIND:-127.0.0.1}
+# Public browser access is a hard requirement: never bind the panel to loopback.
+readonly PANEL_BIND=0.0.0.0
 ADMIN_LOGIN=${ADMIN_LOGIN:-dimma}
 AWG_IF=${AWG_IF:-awg0}
 AWG_PORT=${AWG_PORT:-42511}
@@ -446,11 +447,7 @@ PY
     log "пароль администратора сгенерирован в $pwfile (0600)"
     # наружу — в этом прогоне и без tee: файл в $SECRETS_DIR остаётся единственным хранилищем
     secret "пароль администратора: $(cat "$pwfile")"
-    if [[ $PANEL_BIND == 0.0.0.0 ]]; then
-      secret "при первом входе в http://${PUBLIC_HOST}:${PANEL_PORT}/login панель потребует его заменить"
-    else
-      secret "при первом входе в http://127.0.0.1:${PANEL_PORT}/login панель потребует его заменить"
-    fi
+    secret "при первом входе в http://${PUBLIC_HOST}:${PANEL_PORT}/login панель потребует его заменить"
   else
     # Повторный прогон после прерванного этапа: пароль уже создан, наружу его не тащим, но и молчать
     # с вопросами «где пароль» нельзя — поэтому хотя бы путь.
@@ -509,6 +506,7 @@ PY
 verify_panel() {
   ck "Rust panel healthz 200"           bash -c "test \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PANEL_PORT/healthz) = 200"
   ck "страница входа 200"              bash -c "test \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PANEL_PORT/login) = 200"
+  ck "панель слушает внешний интерфейс" bash -c "ss -lntH 'sport = :$PANEL_PORT' | grep -Eq '0\\.0\\.0\\.0:$PANEL_PORT|\\*:$PANEL_PORT'"
   ck "Rust panel unit активен"         unit_active awg-panel
   ck "Rust agent unit активен"         unit_active awg-panel-agent
   ck "AWG peers apply unit активен"    unit_active awg-panel-peers
@@ -770,12 +768,9 @@ print_access() {
   local pwfile=$SECRETS_DIR/admin-password.txt
   echo
   note "доступ к панели"
-  if [[ $PANEL_BIND == 127.0.0.1 ]]; then
-    secret "адрес:  http://127.0.0.1:${PANEL_PORT}/login (только через SSH tunnel)"
-    secret "туннель: ssh -L ${PANEL_PORT}:127.0.0.1:${PANEL_PORT} root@${PUBLIC_HOST}"
-  else
-    secret "адрес:  http://${PUBLIC_HOST}:${PANEL_PORT}/login (HTTP без TLS — не вводите пароль через публичную сеть)"
-  fi
+  secret "адрес:  http://${PUBLIC_HOST}:${PANEL_PORT}/login"
+  secret "Панель опубликована на всех сетевых интерфейсах; SSH-туннель не используется."
+  secret "ВНИМАНИЕ: HTTP не шифрует пароль. Используйте доверенную сеть; для публичного доступа нужен HTTPS."
   secret "логин:  ${ADMIN_LOGIN}"
   if [[ ! -s $pwfile ]]; then
     secret "пароль: не создавался (этап panel не выполнялся) — $pwfile пуст"
@@ -839,7 +834,7 @@ main() {
   done
   require_root; prepare_paths; require_platform
   if [[ $mode != check ]]; then prepare_system_updates; fi
-  [[ $PANEL_BIND == 127.0.0.1 || $PANEL_BIND == 0.0.0.0 ]] || abort "PANEL_BIND должен быть 127.0.0.1 или 0.0.0.0"
+  [[ $PANEL_BIND == 0.0.0.0 ]] || abort "панель обязана слушать 0.0.0.0 для прямого внешнего доступа"
   [[ $PANEL_PORT =~ ^[0-9]+$ ]] && (( 10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535 )) || abort "PANEL_PORT должен быть в диапазоне 1024–65535"
   case $PANEL_PORT in 22|80|443|9091|9999) abort "TCP-порт панели $PANEL_PORT зарезервирован другим сервисом" ;; esac
   detect_uplink

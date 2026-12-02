@@ -478,12 +478,19 @@ def test_the_full_run_ends_with_a_credentials_block() -> None:
 
 
 def test_bootstrap_validates_public_bind_and_panel_port_before_install() -> None:
-    assert '[[ $PANEL_BIND == 127.0.0.1 || $PANEL_BIND == 0.0.0.0 ]]' in BOOTSTRAP
+    assert 'readonly PANEL_BIND=0.0.0.0' in BOOTSTRAP
+    assert '[[ $PANEL_BIND == 0.0.0.0 ]]' in BOOTSTRAP
     assert '10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535' in BOOTSTRAP
     assert 'case $PANEL_PORT in 22|80|443|9091|9999)' in BOOTSTRAP
     panel = code(func_body("stage_panel"))
     assert 'listener.bind(("0.0.0.0", int(sys.argv[1])))' in panel
     assert 'PANEL_PORT/tcp' in code(func_body("stage_panel"))
+    assert '0\\.0\\.0\\.0:$PANEL_PORT' in code(func_body("verify_panel"))
+    assert 'SSH tunnel' not in code(func_body("print_access"))
+    native_installer = (ROOT / "install-rust-production.sh").read_text("utf-8")
+    assert 'PANEL_BIND=0.0.0.0' in native_installer
+    assert 'PANEL_BIND="${PANEL_BIND:-127.0.0.1}"' not in native_installer
+    assert 'the production panel must listen on 0.0.0.0' in native_installer
 
     main_body = code(func_body("main"))
     assert re.search(r"do_check \|\| warn[^\n]*\n\s*print_access", main_body), "итог прогона не печатается"
