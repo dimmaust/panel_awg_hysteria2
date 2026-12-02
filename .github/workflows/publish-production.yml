@@ -1,0 +1,82 @@
+name: Publish production installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils build-essential libsqlite3-dev pkg-config
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.93.1 --profile minimal
+
+      - name: Build and package Rust production binaries
+        run: |
+          chmod +x scripts/package-rust-production.sh scripts/package-deployment-source.sh
+          scripts/package-rust-production.sh "$RUNNER_TEMP/awg-panel-rust-amd64.tar.gz"
+
+      - name: Build root-owned deployment source bundle
+        env:
+          AWG_PANEL_RELEASE_ARCHIVE: ${{ runner.temp }}/awg-panel-rust-amd64.tar.gz
+        run: |
+          scripts/package-deployment-source.sh "$RUNNER_TEMP/awg-panel-deployment-source.tar.gz"
+
+      - name: Verify deployment bundle checksum and contents
+        run: |
+          cd "$RUNNER_TEMP"
+          sha256sum --check awg-panel-deployment-source.tar.gz.sha256
+          python3 - awg-panel-deployment-source.tar.gz <<'PY'
+          import sys, tarfile
+          required = {
+              "./install-online.sh", "./bootstrap.sh",
+              "./dist/awg-panel-rust-amd64.tar.gz",
+              "./dist/awg-panel-rust-amd64.tar.gz.sha256",
+          }
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              members = archive.getmembers()
+              names = {member.name for member in members}
+              missing = required - names
+              if missing:
+                  raise SystemExit("missing bundle members: " + ", ".join(sorted(missing)))
+              for member in members:
+                  if member.uid != 0 or member.gid != 0:
+                      raise SystemExit(f"non-root archive owner: {member.name}")
+                  if member.mode & 0o022:
+                      raise SystemExit(f"unsafe archive mode: {member.name}")
+          PY
+
+      - name: Publish immutable build as the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          tag="build-${GITHUB_SHA:0:12}"
+          bundle="$RUNNER_TEMP/awg-panel-deployment-source.tar.gz"
+          checksum="$bundle.sha256"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$bundle" "$checksum" --clobber
+          else
+            gh release create "$tag" "$bundle" "$checksum" \
+              --target "$GITHUB_SHA" \
+              --title "AWG Console production ${GITHUB_SHA:0:12}" \
+              --notes "Automated Ubuntu 24.04 amd64 production bundle for commit $GITHUB_SHA." \
+              --latest
+          fi

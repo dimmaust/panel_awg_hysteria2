@@ -101,7 +101,7 @@ if [[ -n "$symlinks" ]]; then
 fi
 find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod 0644 {} +
-for executable in bootstrap.sh install-rust-production.sh install.sh install-rust-staging.sh; do
+for executable in bootstrap.sh install-online.sh install-rust-production.sh install.sh install-rust-staging.sh; do
     [[ ! -f "$stage/$executable" ]] || chmod 0755 "$stage/$executable"
 done
 find "$stage/scripts" -maxdepth 1 -type f -name '*.sh' -exec chmod 0755 {} + 2>/dev/null || true
@@ -112,6 +112,7 @@ done < <(find "$stage" -type f -print0)
 
 required_paths=(
     bootstrap.sh
+    install-online.sh
     install-rust-production.sh
     scripts/package-rust-production.sh
     scripts/package-deployment-source.sh
@@ -173,7 +174,7 @@ import sys, tarfile
 
 archive = sys.argv[1]
 executables = {
-    "bootstrap.sh", "install-rust-production.sh", "install.sh",
+    "bootstrap.sh", "install-online.sh", "install-rust-production.sh", "install.sh",
     "install-rust-staging.sh",
 }
 with tarfile.open(archive, "r:gz") as tf:

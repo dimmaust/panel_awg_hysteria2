@@ -42,6 +42,7 @@ readonly LOG_FILE=/var/log/awg-panel-bootstrap.log
 
 # ---------------------------------------------------------------- параметры узла
 PANEL_PORT=${PANEL_PORT:-44090}
+PANEL_BIND=${PANEL_BIND:-127.0.0.1}
 ADMIN_LOGIN=${ADMIN_LOGIN:-dimma}
 AWG_IF=${AWG_IF:-awg0}
 AWG_PORT=${AWG_PORT:-42511}
@@ -375,7 +376,7 @@ stage_panel() {
     log "пароль администратора сгенерирован в $pwfile (0600)"
     # наружу — в этом прогоне и без tee: файл в $SECRETS_DIR остаётся единственным хранилищем
     secret "пароль администратора: $(cat "$pwfile")"
-    secret "при первом входе в http://${PUBLIC_HOST}:${PANEL_PORT}/login панель потребует его заменить"
+    secret "при первом входе в http://127.0.0.1:${PANEL_PORT}/login панель потребует его заменить"
   else
     # Повторный прогон после прерванного этапа: пароль уже создан, наружу его не тащим, но и молчать
     # с вопросами «где пароль» нельзя — поэтому хотя бы путь.
@@ -413,7 +414,7 @@ stage_panel() {
   rm -rf -- "$release_tmp"
   # Пароль передаётся через закрытый файл, не через argv и не через environment.
   # Production installer не запускает Docker и не меняет upstream engine services.
-  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN INTERFACE=$AWG_IF PANEL_BIND=0.0.0.0 PANEL_PORT=$PANEL_PORT \
+  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN INTERFACE=$AWG_IF PANEL_BIND=$PANEL_BIND PANEL_PORT=$PANEL_PORT \
       ./install-rust-production.sh --profile full --admin-password-file "$pwfile" --defer-profile-engines )
   [[ -f $AGENT_CONF ]] || abort "Rust installer не установил $AGENT_CONF"
   conf_set INTERFACE "$AWG_IF"
@@ -424,7 +425,7 @@ stage_panel() {
   conf_set ENDPOINT_DEV "$UPLINK"
   conf_set PUBLIC_ENDPOINT "$PUBLIC_HOST"
   restart_agent
-  if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then
+  if [[ $PANEL_BIND == 0.0.0.0 ]] && command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then
     ufw allow "$PANEL_PORT/tcp" comment 'AWG panel'
   fi
 }
@@ -692,7 +693,12 @@ print_access() {
   local pwfile=$SECRETS_DIR/admin-password.txt
   echo
   note "доступ к панели"
-  secret "адрес:  http://${PUBLIC_HOST}:${PANEL_PORT}/login"
+  if [[ $PANEL_BIND == 127.0.0.1 ]]; then
+    secret "адрес:  http://127.0.0.1:${PANEL_PORT}/login (только через SSH tunnel)"
+    secret "туннель: ssh -L ${PANEL_PORT}:127.0.0.1:${PANEL_PORT} root@${PUBLIC_HOST}"
+  else
+    secret "адрес:  http://${PUBLIC_HOST}:${PANEL_PORT}/login (HTTP без TLS — не вводите пароль через публичную сеть)"
+  fi
   secret "логин:  ${ADMIN_LOGIN}"
   if [[ ! -s $pwfile ]]; then
     secret "пароль: не создавался (этап panel не выполнялся) — $pwfile пуст"

@@ -92,6 +92,7 @@ def test_deployment_source_bundle_contains_worktree_and_release_but_excludes_sen
     shutil.copy2(SCRIPT, root / "scripts" / SCRIPT.name)
     for required in (
         "bootstrap.sh",
+        "install-online.sh",
         "install-rust-production.sh",
         "scripts/package-rust-production.sh",
         "rust-toolchain.toml",
@@ -156,6 +157,7 @@ def test_deployment_source_bundle_contains_worktree_and_release_but_excludes_sen
     normalized = {name.removeprefix("./").rstrip("/") for name in names}
     for required in (
         "bootstrap.sh",
+        "install-online.sh",
         "install-rust-production.sh",
         "scripts/package-rust-production.sh",
         "scripts/package-deployment-source.sh",
@@ -198,6 +200,7 @@ def test_deployment_source_bundle_contains_worktree_and_release_but_excludes_sen
             assert mode in (0o644, 0o755), f"unexpected regular-file mode: {name} ({mode:o})"
     for name in (
         "bootstrap.sh",
+        "install-online.sh",
         "install-rust-production.sh",
         "scripts/package-rust-production.sh",
         "scripts/package-deployment-source.sh",
@@ -214,7 +217,7 @@ def test_deployment_source_bundle_contains_worktree_and_release_but_excludes_sen
         with tarfile.open(output, "r:gz") as archive:
             archive.extractall(extracted, filter="data")
         for name in (
-            "bootstrap.sh", "install-rust-production.sh", "install.sh",
+            "bootstrap.sh", "install-online.sh", "install-rust-production.sh", "install.sh",
             "install-rust-staging.sh", "scripts/package-rust-production.sh",
             "scripts/untracked-helper.sh", "host-agent/helper.py",
         ):

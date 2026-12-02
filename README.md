@@ -318,6 +318,22 @@ CSRF-токен в сессии на всех POST, лимитер `5` неуд�
 
 ### Текущий production-native вариант
 
+Для чистой Ubuntu 24.04 amd64 после публикации репозитория используйте одну команду:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dimmaust/panel_awg_hysteria2/main/install-online.sh | sudo bash
+```
+
+GitHub Actions собирает Rust-бинарники на Ubuntu 24.04, формирует root-owned deployment bundle,
+проверяет его состав и SHA-256 и публикует immutable build как latest GitHub Release. Online installer
+скачивает bundle по HTTPS, проверяет внешний и вложенный SHA-256 до запуска bootstrap и отказывается
+накладывать установку на существующую панель/БД. Команда предназначена для чистого VPS; нужен
+интерактивный SSH-терминал, поскольку bootstrap запрашивает операторские IP для fail2ban.
+
+Панель по умолчанию слушает только `127.0.0.1:44090`: HTTP не публикуется в Интернет. Доступ — через
+SSH-туннель `ssh -L 44090:127.0.0.1:44090 root@SERVER_IP`, затем `http://127.0.0.1:44090/login`.
+Это исключает передачу пароля панели по открытому HTTP.
+
 Поддерживается Ubuntu 24.04 amd64 с GLIBC 2.39. Ubuntu 22.04 для этого Rust release не
 поддерживается. VPS не собирает Rust. На Linux/amd64 build-хосте установите `build-essential`,
 `pkg-config`, `libsqlite3-dev`, `binutils`, `python3` и Rust **1.93.1** (точная версия из

@@ -46,9 +46,12 @@ overrides these paths, the unit's writable-path list must be reviewed and
 updated before enabling the service.
 
 The web panel runs unprivileged, binds to the configured `PANEL_BIND` and
-`PANEL_PORT` values (the standalone default is `127.0.0.1:5000`; the Aeza
-bootstrap binds `0.0.0.0:44090` and adds a UFW allow rule only when UFW is
-already active), and requires the Rust agent unit. Its `DATA_DIR` default is `/var/lib/awg-panel`;
+`PANEL_PORT` values (the standalone default is `127.0.0.1:5000`; the production
+bootstrap defaults to `127.0.0.1:44090`). Public HTTP exposure is opt-in by
+explicitly setting `PANEL_BIND=0.0.0.0`; the bootstrap adds a UFW allow rule only
+when that public bind is selected and UFW is already active. The default
+loopback bind is accessed through an SSH tunnel. The panel requires the Rust
+agent unit. Its `DATA_DIR` default is `/var/lib/awg-panel`;
 the Rust agent's `BACKUP_SOURCE_DB` default now points to the matching
 `/var/lib/awg-panel/panel.sqlite3`. The installer must create the panel
 environment file securely and remove the one-time `ADMIN_PASSWORD` entry only
@@ -76,6 +79,20 @@ The legacy `install.sh` remains available as the separate Python/Docker installe
 but is not part of the production bootstrap. The Rust installer refuses an
 implicit replacement of existing non-Rust agent, panel, or backup units and
 refuses to ignore an existing legacy Python database.
+
+The public one-command entrypoint is `install-online.sh`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dimmaust/panel_awg_hysteria2/main/install-online.sh | sudo bash
+```
+
+`.github/workflows/publish-production.yml` builds on `ubuntu-24.04` for every push
+to `main`, creates a root-owned deployment bundle and publishes an immutable
+commit-tagged GitHub Release as the latest release. The online installer verifies
+the downloaded bundle SHA-256 and archive member types/ownership/modes before
+extracting it, then verifies the embedded Rust release checksum before invoking
+the native bootstrap. It refuses to overwrite an existing panel/database and
+requires an interactive terminal for the fail2ban operator-IP allowlist.
 
 The Aeza bootstrap order is `base → awg → panel → hysteria → telemt → mtproxyl →
 fail2ban`. The panel is started before Hysteria2 because Hysteria2 authentication
