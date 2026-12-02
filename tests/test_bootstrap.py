@@ -85,6 +85,19 @@ def test_every_stage_is_installed_and_verified() -> None:
     assert re.search(rf'^\s+"stage_\$s"\n\s+"verify_\$s"$', BOOTSTRAP, re.M), "проверка не идёт сразу за установкой"
 
 
+def test_host_updates_are_checked_and_confirmed_before_install_stages() -> None:
+    body = code(func_body("prepare_system_updates"))
+    assert "apt-get update -y" in body
+    assert "apt-get -s full-upgrade" in body
+    assert "apt-get -y full-upgrade" in body
+    assert 'n|no)' in body
+    assert '""|y|yes)' in body
+    assert "stdin не является терминалом" in body
+    assert "apt-get -y full-upgrade" not in code(func_body("stage_base"))
+    main = func_body("main")
+    assert main.index("require_platform") < main.index("prepare_system_updates") < main.index("detect_uplink")
+    assert "if [[ $mode != check ]]" in main
+
 def test_foreign_code_is_pinned_by_hash() -> None:
     for name in ("TELEMT_SHA256", "HYSTERIA_SHA256", "MTPROXYL_INSTALLER_SHA256"):
         assert re.search(rf"^readonly {name}=[0-9a-f]{{64}}$", BOOTSTRAP, re.M), name

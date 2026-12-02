@@ -116,6 +116,46 @@ require_platform() {
   [[ $(dpkg --print-architecture) == amd64 ]] || abort "нужен amd64"
 }
 
+prepare_system_updates() {
+  note "проверка обновлений хостовой ОС"
+  export DEBIAN_FRONTEND=noninteractive
+  export NEEDRESTART_MODE=a
+
+  apt-get update -y
+  local simulation update_count remove_count answer
+  simulation=$(apt-get -s full-upgrade) || abort "не удалось проверить доступные обновления apt"
+  update_count=$(printf '%s\n' "$simulation" | awk '/^Inst / { count++ } END { print count+0 }')
+  remove_count=$(printf '%s\n' "$simulation" | awk '/^Remv / { count++ } END { print count+0 }')
+
+  if (( update_count == 0 && remove_count == 0 )); then
+    pass "установленные пакеты актуальны"
+    return 0
+  fi
+
+  printf '  К обновлению: %s пакетов; к удалению: %s пакетов\n' "$update_count" "$remove_count"
+  printf '%s\n' "$simulation" | awk '/^Inst / { print "    обновить: " $2 } /^Remv / { print "    удалить:  " $2 }'
+  if [[ -t 0 ]]; then
+    read -r -p "  Установить обновления сейчас? [Y/n]: " answer
+  else
+    answer=""
+    log "stdin не является терминалом: выбран вариант по умолчанию — установить обновления"
+  fi
+
+  case "${answer,,}" in
+    n|no)
+      warn "обновления ОС пропущены по выбору оператора"
+      return 0
+      ;;
+    ""|y|yes)
+      apt-get -y full-upgrade
+      pass "обновления хостовой ОС установлены"
+      ;;
+    *)
+      abort "неоднозначный ответ '$answer'; повторите запуск и ответьте Y или n"
+      ;;
+  esac
+}
+
 detect_uplink() {
   [[ -n $UPLINK ]] || UPLINK=$(ip route show default | awk '/default/{print $5; exit}')
   [[ -n $UPLINK ]] || abort "не нашёл интерфейс по умолчанию — задайте UPLINK=eth0 и т.п."
@@ -276,8 +316,6 @@ stage_base() {
   # ответа, когда весь вывод apt уже спрятан в /dev/null — прогон выглядит зависшим на этапе base.
   # Режим a запрещает ему спрашивать и перезапускает службы самому.
   export NEEDRESTART_MODE=a
-  apt-get update -y >/dev/null
-  apt-get -y full-upgrade >/dev/null
   apt-get install -y linux-headers-generic dkms build-essential binutils openssl ca-certificates \
     curl iptables iproute2 fail2ban uidmap make jq gnupg git tar libsqlite3-0 >/dev/null
   apt-get install -y "linux-headers-$(uname -r)" >/dev/null 2>&1 || \
@@ -800,6 +838,7 @@ main() {
     shift
   done
   require_root; prepare_paths; require_platform
+  if [[ $mode != check ]]; then prepare_system_updates; fi
   [[ $PANEL_BIND == 127.0.0.1 || $PANEL_BIND == 0.0.0.0 ]] || abort "PANEL_BIND должен быть 127.0.0.1 или 0.0.0.0"
   [[ $PANEL_PORT =~ ^[0-9]+$ ]] && (( 10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535 )) || abort "PANEL_PORT должен быть в диапазоне 1024–65535"
   case $PANEL_PORT in 22|80|443|9091|9999) abort "TCP-порт панели $PANEL_PORT зарезервирован другим сервисом" ;; esac
