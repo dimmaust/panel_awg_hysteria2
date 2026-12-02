@@ -370,13 +370,26 @@ verify_awg() {
 stage_panel() {
   note "этап panel: нативная Rust-панель, host-agent, systemd и backup timer"
   local pwfile=$SECRETS_DIR/admin-password.txt
+  # The online installer probes the port before downloading the release bundle;
+  # re-check immediately before installing the listener to catch a port race.
+  python3 - "$PANEL_PORT" <<'PY' || abort "TCP-порт панели $PANEL_PORT уже занят"
+import socket
+import sys
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.bind(("0.0.0.0", int(sys.argv[1])))
+PY
   if [[ ! -s $pwfile ]]; then
     openssl rand -base64 18 > "$pwfile"; chmod 600 "$pwfile"
     ADMIN_PASSWORD_FRESH=1
     log "пароль администратора сгенерирован в $pwfile (0600)"
     # наружу — в этом прогоне и без tee: файл в $SECRETS_DIR остаётся единственным хранилищем
     secret "пароль администратора: $(cat "$pwfile")"
-    secret "при первом входе в http://127.0.0.1:${PANEL_PORT}/login панель потребует его заменить"
+    if [[ $PANEL_BIND == 0.0.0.0 ]]; then
+      secret "при первом входе в http://${PUBLIC_HOST}:${PANEL_PORT}/login панель потребует его заменить"
+    else
+      secret "при первом входе в http://127.0.0.1:${PANEL_PORT}/login панель потребует его заменить"
+    fi
   else
     # Повторный прогон после прерванного этапа: пароль уже создан, наружу его не тащим, но и молчать
     # с вопросами «где пароль» нельзя — поэтому хотя бы путь.
@@ -760,7 +773,11 @@ main() {
     esac
     shift
   done
-  require_root; prepare_paths; require_platform; detect_uplink
+  require_root; prepare_paths; require_platform
+  [[ $PANEL_BIND == 127.0.0.1 || $PANEL_BIND == 0.0.0.0 ]] || abort "PANEL_BIND должен быть 127.0.0.1 или 0.0.0.0"
+  [[ $PANEL_PORT =~ ^[0-9]+$ ]] && (( 10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535 )) || abort "PANEL_PORT должен быть в диапазоне 1024–65535"
+  case $PANEL_PORT in 22|80|443|9091|9999) abort "TCP-порт панели $PANEL_PORT зарезервирован другим сервисом" ;; esac
+  detect_uplink
   if [[ $mode == check ]]; then do_check; exit $?; fi
   [[ -z $only || " ${STAGES[*]} " == *" $only "* ]] || abort "нет этапа $only; есть: ${STAGES[*]}"
   local sk

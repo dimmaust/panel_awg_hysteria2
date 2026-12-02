@@ -21,6 +21,54 @@ for command_name in curl sha256sum tar python3 awk install; do
 done
 [[ -r /dev/tty ]] || fail "an interactive terminal is required for the fail2ban operator-IP allowlist; run this command from an SSH terminal"
 
+# The public endpoint is intentionally a direct IP:port listener. Ask for a
+# fixed port or choose one with a cryptographically secure random generator.
+# Probe the actual IPv4 wildcard bind before passing the value to systemd.
+printf '\nPublic panel endpoint configuration\n'
+printf 'Enter a TCP port (1024-65535), or press Enter / type r for a random free port.\n'
+read -r -p 'Panel TCP port: ' requested_port </dev/tty
+if [[ -z "$requested_port" || "$requested_port" =~ ^[Rr]$ ]]; then
+    PANEL_PORT=$(python3 - <<'PY'
+import secrets
+import socket
+
+reserved = {22, 80, 443, 42511, 43522, 9091, 9999}
+for _ in range(512):
+    port = secrets.randbelow(65535 - 20000 + 1) + 20000
+    if port in reserved:
+        continue
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("0.0.0.0", port))
+    except OSError:
+        continue
+    print(port)
+    break
+else:
+    raise SystemExit("could not find a free TCP port in the random selection range")
+PY
+) || fail "could not select a free random panel port"
+else
+    [[ "$requested_port" =~ ^[0-9]{1,5}$ ]] || fail "panel port must be a number from 1024 to 65535"
+    (( 10#$requested_port >= 1024 && 10#$requested_port <= 65535 )) || fail "panel port must be between 1024 and 65535"
+    PANEL_PORT=$((10#$requested_port))
+    python3 - "$PANEL_PORT" <<'PY'
+import socket
+import sys
+
+port = int(sys.argv[1])
+reserved = {22, 80, 443, 43522, 9091, 9999}
+if port in reserved:
+    raise SystemExit(f"TCP port {port} is reserved by SSH/web/MTProto/API services")
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("0.0.0.0", port))
+except OSError as error:
+    raise SystemExit(f"TCP port {port} is not available: {error}")
+PY
+fi
+printf 'Selected panel port: %s/tcp\n' "$PANEL_PORT"
+
 # This entrypoint is deliberately for a fresh VPS only. Never overlay an
 # existing native or legacy installation, database, service, or configuration.
 for path in \
@@ -121,8 +169,10 @@ PY
 
 printf '\nBundle verified and extracted to %s. Starting native bootstrap.\n' "$INSTALL_DIR"
 printf 'The bootstrap installs the full profile (AmneziaWG + Hysteria2 + MTProto), applies Ubuntu updates, and may require a reboot if the kernel changes.\n'
-printf 'The web panel will bind to loopback only; use the SSH tunnel printed at completion.\n\n'
+printf 'The web panel will listen on 0.0.0.0:%s and be reachable as http://PUBLIC_IP:%s/login.\n' "$PANEL_PORT" "$PANEL_PORT"
+printf 'WARNING: this direct HTTP endpoint has no TLS; login credentials and session cookies are not encrypted in transit.\n\n'
 
-AWG_PANEL_RELEASE_ARCHIVE="$embedded" bash "$INSTALL_DIR/bootstrap.sh" </dev/tty
+PANEL_BIND=0.0.0.0 PANEL_PORT="$PANEL_PORT" AWG_PANEL_RELEASE_ARCHIVE="$embedded" \
+    bash "$INSTALL_DIR/bootstrap.sh" </dev/tty
 
 printf '\nInstallation command completed. Source and verified binaries remain in %s.\n' "$INSTALL_DIR"

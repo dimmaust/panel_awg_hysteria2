@@ -45,12 +45,15 @@ profile and creates `/etc/hysteria` before starting the agent. If `agent.conf`
 overrides these paths, the unit's writable-path list must be reviewed and
 updated before enabling the service.
 
-The web panel runs unprivileged, binds to the configured `PANEL_BIND` and
+The web panel runs unprivileged and binds to the configured `PANEL_BIND` and
 `PANEL_PORT` values (the standalone default is `127.0.0.1:5000`; the production
-bootstrap defaults to `127.0.0.1:44090`). Public HTTP exposure is opt-in by
-explicitly setting `PANEL_BIND=0.0.0.0`; the bootstrap adds a UFW allow rule only
-when that public bind is selected and UFW is already active. The default
-loopback bind is accessed through an SSH tunnel. The panel requires the Rust
+bootstrap defaults to `127.0.0.1:44090`). The public online installer selects
+`PANEL_BIND=0.0.0.0` and prompts for a fixed TCP port or a random free port.
+The bootstrap adds a UFW allow rule only when the public bind is selected and
+UFW is already active; it does not enable UFW or modify provider-level firewalls.
+The direct public `http://IP:PORT` endpoint has no TLS: credentials and session
+cookies are not encrypted in transit. Do not treat it as safe for administration
+over untrusted networks; HTTPS must be provided separately. The panel requires the Rust
 agent unit. Its `DATA_DIR` default is `/var/lib/awg-panel`;
 the Rust agent's `BACKUP_SOURCE_DB` default now points to the matching
 `/var/lib/awg-panel/panel.sqlite3`. The installer must create the panel

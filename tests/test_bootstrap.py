@@ -442,12 +442,22 @@ def test_the_full_run_ends_with_a_credentials_block() -> None:
     assert re.search(r'secret "логин:\s+\$\{ADMIN_LOGIN\}"', body), "логин не печатается"
     assert re.search(r'secret "пароль: \$\(cat "\$pwfile"\)"', body), "пароль не печатается"
     assert "must_change" in body, "нет предупреждения, что пароль надо сменить"
+    assert 'http://${PUBLIC_HOST}:${PANEL_PORT}/login' in body, "публичный URL панели не печатается"
     assert re.search(r'sudo cat \$pwfile', body), "нет пути, где пароль перечитать позже"
 
     panel = code(func_body("stage_panel"))
     assert panel.count("ADMIN_PASSWORD_FRESH=1") == 1, "флаг свежего пароля выставляется не там"
     assert re.search(r'\$\(cat "\$pwfile"\)', body) and "$ADMIN_PASSWORD_FRESH == 1" in body, \
         "сменённый пароль печатается как действующий"
+
+
+def test_bootstrap_validates_public_bind_and_panel_port_before_install() -> None:
+    assert '[[ $PANEL_BIND == 127.0.0.1 || $PANEL_BIND == 0.0.0.0 ]]' in BOOTSTRAP
+    assert '10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535' in BOOTSTRAP
+    assert 'case $PANEL_PORT in 22|80|443|9091|9999)' in BOOTSTRAP
+    panel = code(func_body("stage_panel"))
+    assert 'listener.bind(("0.0.0.0", int(sys.argv[1])))' in panel
+    assert 'PANEL_PORT/tcp' in code(func_body("stage_panel"))
 
     main_body = code(func_body("main"))
     assert re.search(r"do_check \|\| warn[^\n]*\n\s*print_access", main_body), "итог прогона не печатается"

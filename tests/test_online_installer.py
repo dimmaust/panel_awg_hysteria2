@@ -15,6 +15,17 @@ def test_online_installer_is_a_root_only_ubuntu_2404_amd64_entrypoint() -> None:
     assert "[[ -r /dev/tty ]]" in INSTALLER
 
 
+def test_online_installer_selects_a_fixed_or_random_public_panel_port() -> None:
+    assert "Panel TCP port:" in INSTALLER
+    assert "secrets.randbelow" in INSTALLER
+    assert 'listener.bind(("0.0.0.0", port))' in INSTALLER
+    assert 'PANEL_BIND=0.0.0.0 PANEL_PORT="$PANEL_PORT"' in INSTALLER
+    assert "10#$requested_port <= 65535" in INSTALLER
+    assert "TCP port {port} is reserved" in INSTALLER
+    assert "http://PUBLIC_IP:%s/login" in INSTALLER
+    assert "no TLS" in INSTALLER
+
+
 def test_online_installer_verifies_release_before_extracting_or_executing() -> None:
     checksum_check = INSTALLER.index('sha256sum --check --status "$ARCHIVE_NAME.sha256"')
     archive_validation = INSTALLER.index('python3 - "$archive"')
