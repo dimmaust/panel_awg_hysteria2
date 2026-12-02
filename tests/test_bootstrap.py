@@ -230,7 +230,7 @@ def test_help_exits_before_any_write_to_the_node() -> None:
     if bash.returncode != 0:
         pytest.skip("нет bash")
     run = subprocess.run(
-        ["bash", str(ROOT / "bootstrap.sh"), "--help"], capture_output=True, text=True, cwd=ROOT
+        ["bash", "./bootstrap.sh", "--help"], capture_output=True, text=True, cwd=ROOT
     )
     assert run.returncode == 0, run.stderr
     assert "--force-config" in run.stdout and "ОСТАНОВ" not in run.stdout
@@ -271,17 +271,14 @@ def test_script_never_reboots_and_never_touches_ssh_or_ufw() -> None:
     assert not re.search(r"ufw[^\n]*(?:enable|disable|default)", body)
 
 
-def test_container_health_check_waits_for_the_first_probe() -> None:
-    """install.sh возвращается до первой пробы HEALTHCHECK, поэтому healthy нужно дождаться.
-
-    Однострочный grep по статусу из `docker ps` в этот момент видит "(health: starting)"
-    и ронял весь этап на заведомо живом узле.
-    """
-    assert re.search(r'ck "контейнер healthy"\s+panel_is_healthy$', BOOTSTRAP, re.M), \
-        "проверка healthy не вызывает ожидание"
-    body = code(func_body("panel_is_healthy"))
-    assert "{{.State.Health.Status}}" in body and re.search(r"\bsleep\b", body)
-    assert re.search(r"^\s+id=\$\(docker ps -q", BOOTSTRAP, re.M), "id контейнера не определяется"
+def test_native_panel_health_check_waits_for_systemd_startup() -> None:
+    """Rust panel is checked over loopback after systemd starts the native units."""
+    body = code(func_body("verify_panel"))
+    assert re.search(r'ck "Rust panel healthz 200"', body)
+    assert 'unit_active awg-panel' in body
+    assert 'unit_active awg-panel-agent' in body
+    assert 'unit_active awg-panel-peers' in body
+    assert 'unit_enabled awg-panel-backup.timer' in body
 
 
 def test_the_database_is_readable_only_by_its_owner() -> None:
@@ -355,29 +352,19 @@ def test_operator_address_is_required_in_the_sshd_ignoreip() -> None:
     assert 'fail2ban-client get sshd ignoreip | grep -qF' in body
 
 
-def test_panel_ban_does_not_depend_on_docker_having_started() -> None:
-    """Перезагрузка 09.11: fail2ban поднялся на пять секунд раньше dockerd, actionstart не нашёл
-    DOCKER-USER, и jail awg-panel остался с цепочкой, в которую никто не заходит — баны без эффекта.
-
-    Второй заход (22.04, 09.11) показал, что одной правки actionban мало: Fail2Ban 0.11.2 вызывает
-    actioncheck перед каждым баном, при неуспехе «Trying to restore a sane environment» не повторяет
-    actionstart и отменяет бан совсем — до actionban очередь не доходит.
-    """
-    action = (ROOT / "host-agent" / "fail2ban" / "action.d" / "awg-panel-docker.conf").read_text("utf-8")
-    jump = r"iptables -C DOCKER-USER -j f2b-<name>.*\|\| iptables -I DOCKER-USER -j f2b-<name>"
-    ban = re.search(r"^actionban =.*?(?=^actionunban =)", action, re.M | re.S).group(0)
-    assert re.search(jump, ban), "при бане переход в DOCKER-USER не доставляется"
-    check = re.search(r"^actioncheck =.*?(?=^actionban =)", action, re.M | re.S).group(0)
-    assert re.search(jump, check), "проверка перехода не доставляет его — на 0.11.2 бан не состоится"
-
-    installer = code(func_body("install_fail2ban", INSTALL))
-    assert "/etc/systemd/system/fail2ban.service.d" in installer, "drop-in с порядком старта не пишется"
-    assert re.search(r"After=docker[.]service", installer), "fail2ban не упорядочен после docker"
-    assert "systemctl daemon-reload" in installer, "systemd не перечитал юнит после drop-in"
-
-    body = code(func_body("verify_fail2ban"))
-    assert re.search(r'ck "бан панели живёт в DOCKER-USER"', body), "переход в DOCKER-USER не проверяется"
-    assert re.search(r'ck "fail2ban стартует после docker"', body), "порядок старта не проверяется"
+def test_native_fail2ban_uses_host_input_chains_not_docker() -> None:
+    config = (ROOT / "host-agent" / "fail2ban-native" / "awg-panel.conf").read_text("utf-8")
+    assert "iptables-multiport[name=awg-panel" in config
+    assert "iptables-multiport[name=awg-hy2" in config
+    assert "DOCKER-USER" not in config
+    assert "awg-panel-docker" not in config
+    body = code(func_body("stage_fail2ban"))
+    assert "./install.sh" not in body
+    assert "fail2ban-native/awg-panel.conf" in body
+    assert "systemctl enable --now fail2ban" in body
+    verify = code(func_body("verify_fail2ban"))
+    assert "unit_active fail2ban" in verify
+    assert "fail2ban-client get awg-panel port" in verify
 
 
 def test_listener_checks_wait_for_the_process() -> None:
@@ -475,8 +462,9 @@ def test_hysteria_auth_and_stats_stay_on_loopback() -> None:
 
 def test_secrets_leave_the_script_only_through_files_and_environment() -> None:
     body = code(func_body("stage_panel"))
-    assert re.search(r'ADMIN_PASSWORD="\$\(cat "\$pwfile"\)"', body)
-    assert "./install.sh" in body
+    assert '--admin-password-file "$pwfile"' in body
+    assert "./install-rust-production.sh" in body
+    assert "./install.sh" not in body
     assert 'chmod 600 "$pwfile"' in body
     # пароль установщика показывается оператору — но только в терминал этого запуска и только
     # в момент генерации; в $LOG_FILE (0600, но переживает перезагрузку) секрета быть не должно

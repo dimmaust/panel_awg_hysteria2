@@ -1,0 +1,3 @@
+# managed by awg-panel native installer
+[DEFAULT]
+operator_ip = __OPERATOR_IPS__

@@ -1,0 +1,16 @@
+[Unit]
+Description=Encrypted AWG Panel native Rust backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=AGENT_CONFIG=/etc/awg-panel/agent.conf
+ExecStart=/usr/local/bin/host-agent --backup
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/awg-panel

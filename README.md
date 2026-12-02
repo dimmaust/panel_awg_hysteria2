@@ -1,17 +1,23 @@
 # AWG Console
 
-Панель управления одним сервером Ubuntu 22.04/24.04 `amd64` с тремя VPN: AmneziaWG и Hysteria2 с
-обфускацией плюс MTProto-прокси на движке `telemt` — пользователи, профили, состояние интерфейсов,
-Fail2ban и шифрованные бэкапы. Один инстанс = один узел.
+Панель управления одним сервером с тремя VPN: AmneziaWG и Hysteria2 с обфускацией плюс
+MTProto-прокси на движке `telemt` — пользователи, профили, состояние интерфейсов, Fail2ban и
+шифрованные бэкапы. Текущий production-native bootstrap рассчитан на Ubuntu 24.04 amd64
+(GLIBC 2.39). Один инстанс = один узел.
 
 ## Архитектура
 
-Два изолированных слоя, привилегирован только хост-слой.
+Текущий production-native вариант состоит из двух нативных Rust-служб; привилегирован только
+хост-агент. Docker не является зависимостью этого варианта.
 
 | Слой | Где работает | От чего защищён |
 | --- | --- | --- |
-| `app/` (FastAPI + SQLite) | контейнер под uid `10001`, `cap_drop ALL`, `no-new-privileges`, `read_only`, сокет смонтирован `:ro` | не видит файлы хоста, не может выполнить `awg`/`ip` напрямую |
-| `host-agent/agent.py` | служба `awg-panel-agent.service` от root | Unix-сокет `0660` с группой контейнера, жёсткий список операций, никакой passthrough команд |
+| `crates/panel-web` (Rust + SQLite) | `awg-panel.service` от пользователя `awg-panel` | не имеет root-привилегий; работает с host-agent через Unix-сокет |
+| `crates/host-agent` (Rust) | `awg-panel-agent.service` от root | Unix-сокет `0660` с группой `awg-panel`, фиксированный список операций, никакого shell passthrough |
+
+Каталоги `app/` и Python `host-agent/agent.py`, а также `install.sh` и Docker Compose
+сохранены для legacy Python/Docker-развёртывания. Они не описывают текущий native production
+путь; его установка приведена ниже.
 
 Веб-слой общается с агентом только JSON-запросами (`status`, `create`, `enable`, `disable`, `delete`,
 `proxy`, `fail2ban`, `settings`, `backups`, `hysteria`, `hy2_stats`, `hy2_streams`, `hy2_kick`,
@@ -37,9 +43,9 @@ MTProto — третий вариант: клиенты принадлежат �
 - Основной `awg0.conf` панель **не переписывает** — риск испортить чужие профили и серверные ключи отсутствует.
 - Отключённый peer переименовывается в `<имя>.conf.disabled`: `awg-quick@awg0.service` при загрузке его
   не увидит, то есть «выключен» означает «не поднимется и после перезагрузки».
-- `awg-quick` читает только основной конфиг, поэтому drop-in'ы применяет отдельная oneshot-служба
-  `awg-panel-peers.service` (`agent.py --apply`, `After=awg-quick@awg0.service`).
-- Все правки идут под `flock` (`PEERS_DIR/.lock`), запись атомарная (`temp` + `os.replace`, режим `0600`).
+- `awg-quick` читает только основной конфиг, поэтому drop-in'ы применяет отдельная Rust oneshot-служба
+  `awg-panel-peers.service` (`/usr/local/bin/host-agent --apply`, `After=awg-quick@awg0.service`).
+- Все правки идут под `flock` (`PEERS_DIR/.lock`), запись атомарная (`temp` + `fs::rename`, режим `0600`).
   Если `addconf` упал, файл peer'а удаляется — «сироты» не остаётся.
 - Порядок при создании: сначала peer возникает на хосте, потом строка в БД. Если INSERT упал, агент
   получает компенсирующий `delete`. Повтор имени отсекается и до обращения к хосту (уникальность в БД +
@@ -310,6 +316,47 @@ CSRF-токен в сессии на всех POST, лимитер `5` неуд�
 
 ## Установка
 
+### Текущий production-native вариант
+
+Поддерживается Ubuntu 24.04 amd64 с GLIBC 2.39. Ubuntu 22.04 для этого Rust release не
+поддерживается. VPS не собирает Rust. На Linux/amd64 build-хосте установите `build-essential`,
+`pkg-config`, `libsqlite3-dev`, `binutils`, `python3` и Rust **1.93.1** (точная версия из
+`rust-toolchain.toml`). `pkg-config --exists sqlite3` должен успешно находить SQLite development
+библиотеки. Сначала соберите release-бинарники, затем объединённый архив текущего рабочего дерева
+(включая незакоммиченные и untracked файлы) с этими бинарниками:
+
+```bash
+bash scripts/package-rust-production.sh
+bash scripts/package-deployment-source.sh
+scp dist/awg-panel-deployment-source.tar.gz dist/awg-panel-deployment-source.tar.gz.sha256 root@server:/root/
+```
+
+На VPS проверьте внешний SHA-256 и распакуйте единый bundle. Не используйте `git clone`: remote
+может не содержать именно тот незакоммиченный исходный код, из которого собран release:
+
+```bash
+cd /root
+sha256sum -c awg-panel-deployment-source.tar.gz.sha256
+mkdir -p /root/awg-panel-deployment-source
+tar -xzf /root/awg-panel-deployment-source.tar.gz -C /root/awg-panel-deployment-source
+cd /root/awg-panel-deployment-source
+sudo env AWG_PANEL_RELEASE_ARCHIVE=/root/awg-panel-deployment-source/dist/awg-panel-rust-amd64.tar.gz ./bootstrap.sh
+```
+
+Bootstrap при каждом запуске этапа panel дополнительно проверяет внутреннюю контрольную сумму
+release-архива, точный список файлов и SHA-256 обоих бинарников. Пакетировщик нормализует права
+исходников: каталоги `0755`, файлы `0644`, исполняемые entrypoints/scripts `0755`; group/world-write
+права в итоговом tar запрещены. Python 3 нужен только build-хосту для проверки режимов файлов в
+архиве; на VPS runtime остаётся нативным Rust без Python и Docker. Bootstrap устанавливает runtime-
+зависимость `libsqlite3-0`. Панель и host-agent устанавливаются как нативные systemd-службы.
+Подробности и оставшиеся приёмочные ограничения описаны в
+[`docs/rust-systemd-integration.md`](docs/rust-systemd-integration.md).
+
+### Legacy Python/Docker вариант
+
+Следующие команды запускают прежнюю Python-панель в Docker. Они сохранены для обслуживания
+существующих установок и не используются текущим production-native bootstrap.
+
 ```bash
 sudo ./install.sh                                  # панель на 127.0.0.1, доступ через SSH-туннель
 sudo ./install.sh --with-fail2ban                  # + jails для sshd, входа в панель и Hysteria2
@@ -334,26 +381,20 @@ PANEL_PORT=44090 ADMIN_LOGIN=dimma sudo -E ./install.sh --expose-firewall
 ssh -L 5000:127.0.0.1:5000 root@server   # затем http://127.0.0.1:5000
 ```
 
-### Весь узел с нуля: `bootstrap.sh`
+### Исторический сценарий Python/Docker bootstrap
 
-`install.sh` — это только панель: Docker, код в `/opt/awg-panel`, хост-агент, юниты, ключ бэкапов и
+`install.sh` — это только legacy-панель: Docker, код в `/opt/awg-panel`, хост-агент, юниты, ключ бэкапов и
 jail'ы. Интерфейс AmneziaWG, сервер Hysteria2, движок `telemt` и host-level обход MTProxyL он не
 касается — на голой Ubuntu их просто не будет, и панель поднимется без единого прокси.
 
-Для переустановки сервера целиком есть `bootstrap.sh`: семь этапов в одном порядке
+Старый Python/Docker `bootstrap.sh` выполнял семь этапов в одном порядке
 (`base → awg → panel → hysteria → telemt → mtproxyl → fail2ban`), после каждого — проверка фактического
 состояния, а не кода возврата пакета. Версии чужого бинарника и установщика закреплены sha256, а ключ
 PPA Amnezia — отпечатком: не совпало — скрипт останавливается и не запускает непроверенный код от root.
 
-```bash
-git clone https://github.com/dimmaust/web_panel.git /root/awg-panel-src
-cd /root/awg-panel-src
-sudo ./bootstrap.sh                                             # весь узел; адреса для ignoreip спросит сам
-OPERATOR_IPS=203.0.113.10 sudo -E ./bootstrap.sh                # то же без вопросов: pipe, CI, `curl | bash`
-sudo ./bootstrap.sh --check                                     # только чтение: отчёт по узлу
-sudo ./bootstrap.sh --stage telemt                              # один этап после сбоя
-sudo ./bootstrap.sh --skip mtproxyl --force-config              # пропустить этап, пересоздать конфиги
-```
+Команды запуска старой версии `bootstrap.sh` намеренно не приводятся: файл в текущем checkout
+уже выполняет Rust-native установку и требует release-архив. Для актуальной команды см. раздел
+«Текущий production-native вариант» выше.
 
 Команды — по одной, не вставкой блока: пока `apt-get` держит терминал, `needrestart` после установки
 пакетов и сам tmux-клиент читают очередь ввода себе, и последняя строка вставки до шелла не доходит.
@@ -398,8 +439,9 @@ sudo cat /root/awg-panel-secrets/admin-password.txt     # пароль от http
 правки, замены не требует: `ALTER TABLE` проставляет существующему администратору `must_change = 0`,
 потому что его пароль выбирал не установщик.
 
-Другой подготовки, кроме root-доступа к узлу, не требуется: `git clone` берёт и сам скрипт, и код панели,
-и шаблоны конфигов, а пакеты, Docker, репозиторий Amnezia и права на каталоги этапы ставят сами.
+В старом варианте другой подготовки, кроме root-доступа к узлу, не требовалось: `git clone` брал и сам
+скрипт, и код панели, и шаблоны конфигов, а пакеты, Docker, репозиторий Amnezia и права на каталоги
+этапы ставили сами.
 
 Скрипт никогда не перезагружает узел, не включает ufw, не правит `sshd_config`, не удаляет чужие конфиги
 (старые — в `.bak-<дата>`) и не оставляет секреты в логе: пароль администратора кладётся в

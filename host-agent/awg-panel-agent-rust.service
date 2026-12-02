@@ -1,0 +1,33 @@
+[Unit]
+Description=AWG Panel Rust privileged host agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=awg-panel-rust
+Environment=AGENT_CONFIG=/etc/awg-panel-rust/agent.conf
+ExecStart=/usr/local/bin/host-agent --serve
+Restart=on-failure
+RestartSec=2
+UMask=0077
+RuntimeDirectory=awg-panel-rust
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+ReadWritePaths=/run/awg-panel-rust /var/lib/awg-panel-rust-agent /var/backups/awg-panel-rust
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

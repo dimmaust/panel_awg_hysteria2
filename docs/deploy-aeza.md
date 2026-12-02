@@ -1,5 +1,12 @@
 # Runbook: узел aeza (62.60.231.137) — установка и проверка панели
 
+> **Текущий путь установки (02.12.2026):** production bootstrap переведён на нативные Rust-службы
+> и поддерживает Ubuntu 24.04 amd64 / GLIBC 2.39. Актуальная процедура сборки release-архива,
+> передачи `.tar.gz` и `.sha256` на VPS и запуска `sudo env AWG_PANEL_RELEASE_ARCHIVE=... ./bootstrap.sh`
+> описана в §29. Разделы ниже сохраняют историю предыдущих Python/Docker-развёртываний и ручных
+> операций; их команды не являются инструкцией для текущей native-установки. Исторический дневник
+> не переписывался.
+
 **Актуальны §11–§27** (§14 — MTProxyL в режиме Reanimator и Zapret2 на 443, §15 — деплой подписи
 хост-агента, §16 — клиент `dimm1` и прокол с секретами, §17 — запрет удалять последнего клиента, §18 —
 снос интеграции MTProxyMax, всё с 08.11.2026, §19 — смоук write-циклов на живом узле, §20 — полная
@@ -2873,3 +2880,72 @@ rollback image из предыдущих разделов не удалять. �
 `test_expiry_blocks_auth_and_kicks_existing_hysteria_sessions` подтверждает отключение истёкшего
 пользователя, отказ авторизации и вызов `hy2_kick`. Это проверка логики приложения на тестовой БД и
 mock host-agent, а не ручная проверка этих двух операций на production.
+
+## 29. Native Rust bootstrap (локальная подготовка 02.12.2026)
+
+Новая production-ветка установки панели и host-agent переведена на Rust. `bootstrap.sh`
+больше не вызывает Python/Docker `install.sh` и не устанавливает Docker как зависимость
+панели. Сам `install.sh` оставлен в репозитории как legacy-путь и не используется новым
+bootstrap. Установка рассчитана на чистый Ubuntu 24.04 amd64; текущий release baseline —
+GLIBC 2.39. Ubuntu 22.04 в этом варианте не поддерживается.
+
+VPS не компилирует Rust. На Linux/amd64 build-хосте из корня репозитория выполнить:
+
+```bash
+bash scripts/package-rust-production.sh
+```
+
+Скрипт сверяет фактический `rustc --version` с точным `channel` из `rust-toolchain.toml`
+(это обязательно: системный Cargo без rustup может проигнорировать файл), собирает
+`host-agent` и `panel-web`, проверяет ELF architecture и максимальный GLIBC symbol
+requirement (не выше 2.39), создаёт `dist/awg-panel-rust-amd64.tar.gz` с
+`SHA256SUMS` и отдельный `.sha256` sidecar. Затем создать единый исходный deployment
+bundle с уже вложенным release archive:
+
+```bash
+bash scripts/package-deployment-source.sh
+```
+
+На Aeza передаются `dist/awg-panel-deployment-source.tar.gz` и его `.sha256` sidecar.
+На чистом Ubuntu 24.04:
+
+```bash
+sudo mkdir -p /opt/awg-panel-src
+cd /opt/awg-panel-src
+sudo sha256sum -c /root/awg-panel-deployment-source.tar.gz.sha256
+sudo tar --no-same-owner -xzf /root/awg-panel-deployment-source.tar.gz
+sudo env AWG_PANEL_RELEASE_ARCHIVE=/opt/awg-panel-src/dist/awg-panel-rust-amd64.tar.gz ./bootstrap.sh
+```
+
+На каждом запуске этапа `panel`, включая повторный, bootstrap требует архив, проверяет sidecar,
+точный список файлов и checksum каждого бинарника, затем обновляет оба файла в `target/release`
+из проверенного архива и устанавливает Rust panel/agent в `/usr/local/bin`. Существующие файлы
+`target/release` не позволяют пропустить проверку. При вызове production installer передаётся
+`INTERFACE=$AWG_IF`, поэтому проверки и peer-apply unit используют выбранный интерфейс AWG.
+Порядок этапов сохранён:
+`base → awg → panel → hysteria → telemt → mtproxyl → fail2ban`. Hysteria2 и Telemt
+проверяются своими этапами после старта панели: Hysteria2 использует её callback
+`/authenticate`. Native Fail2ban блокирует panel/Hysteria трафик в INPUT, без DOCKER-USER.
+
+Production paths: `/etc/awg-panel`, `/var/lib/awg-panel`, `/var/log/awg-panel`,
+`/var/backups/awg-panel`, socket `/run/awg-panel/agent.sock`. Panel работает от
+`awg-panel`; привилегированный agent — root с группой `awg-panel`. Первоначальный пароль
+передаётся установщику через файл 0600, удаляется из `panel.env` после успешного старта,
+а путь к файлу остаётся в выводе bootstrap. Ранее существующие agent/panel/backup units
+другой реализации и старая БД `/opt/awg-panel/data/panel.sqlite3` не заменяются молча.
+
+После всех этапов полный bootstrap запускает `awg-panel-backup.service` и требует
+проверенный зашифрованный архив с правами 0600. Backup включает SQLite online snapshot,
+AWG interface и peer drop-ins, `agent.conf`, `panel.env`, Hysteria2 config/certificate/key,
+Telemt config, а также конфигурацию MTProxyL/Zapret2, если она присутствует. Ключ
+`/etc/awg-panel/backup.key` в архив не включается: его необходимо отдельно скопировать
+в безопасное внешнее хранилище. Восстановление выполняется с остановленными panel,
+agent и затрагиваемыми engine units; после восстановления нужно проверить файлы и
+перезапустить соответствующие службы.
+
+**Статус готовности:** локальные тесты installer/bootstrap и systemd units проходят,
+но это ещё не доказательство чистой установки и полного восстановления на Aeza. До
+переустановки VPS остаётся обязательным disposable rehearsal на Ubuntu 24.04: установка
+из release archive, создание backup, перенос архива и ключа, restore на чистом узле,
+проверка AWG/Hysteria2/Telemt/MTProxyL/Fail2ban и ручное подключение клиентов. До этого
+гейта переустанавливать production Aeza нельзя.

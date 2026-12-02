@@ -1,19 +1,32 @@
 [Unit]
-Description=AWG Panel private host adapter
-After=network-online.target awg-quick@awg0.service
+Description=AWG Panel privileged Rust host agent
+After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/local/lib/awg-panel/agent.py --serve
+User=root
+Group=awg-panel
+Environment=AGENT_CONFIG=/etc/awg-panel/agent.conf
+ExecStart=/usr/local/bin/host-agent --serve
 Restart=on-failure
 RestartSec=2
 UMask=0077
+RuntimeDirectory=awg-panel
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=no
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/run/awg-panel /etc/amnezia/amneziawg /etc/hysteria
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+ReadWritePaths=/run/awg-panel /etc/amnezia/amneziawg /etc/hysteria /var/backups/awg-panel
 LimitNOFILE=1024
 
 [Install]

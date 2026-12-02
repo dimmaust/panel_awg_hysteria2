@@ -1,0 +1,22 @@
+[Unit]
+Description=Apply AWG panel peer drop-ins with the Rust host-agent
+Requires=awg-quick@awg0.service
+After=awg-quick@awg0.service
+PartOf=awg-quick@awg0.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+Group=awg-panel
+Environment=AGENT_CONFIG=/etc/awg-panel/agent.conf
+ExecStart=/usr/local/bin/host-agent --apply
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/amnezia/amneziawg
+
+[Install]
+WantedBy=multi-user.target

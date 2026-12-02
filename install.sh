@@ -84,7 +84,7 @@ resolve_source() {
 copy_app() {
   local source="$1"
   mkdir -p "$APP_DIR" "$DATA_DIR"
-  tar -C "$source" --exclude .git --exclude .venv --exclude data --exclude .pytest-tmp \
+  tar -C "$source" --exclude .git --exclude .venv --exclude target --exclude data --exclude .pytest-tmp \
     --exclude .pytest_cache --exclude __pycache__ --exclude '*.py[co]' --exclude .env -cf - . |
     tar -C "$APP_DIR" -xf -
   chown 10001:10001 "$DATA_DIR"

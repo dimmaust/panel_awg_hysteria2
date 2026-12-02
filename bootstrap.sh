@@ -35,7 +35,6 @@
 set -Eeuo pipefail
 
 SRC_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-readonly APP_DIR=/opt/awg-panel
 readonly HOST_DIR=/etc/awg-panel
 readonly AGENT_CONF=$HOST_DIR/agent.conf
 readonly SECRETS_DIR=/root/awg-panel-secrets
@@ -57,6 +56,7 @@ OPERATOR_IPS=${OPERATOR_IPS:-}
 UPLINK=${UPLINK:-}
 PUBLIC_HOST=${PUBLIC_HOST:-}
 FORCE_CONFIG=${FORCE_CONFIG:-0}
+AWG_PANEL_RELEASE_ARCHIVE=${AWG_PANEL_RELEASE_ARCHIVE:-}
 # 1 — пароль администратора создан этим прогоном, поэтому его можно показать наружу. Если пароль
 # уже был, печатать его содержимое смысла нет: после смены оно перестало быть паролем.
 ADMIN_PASSWORD_FRESH=0
@@ -110,8 +110,8 @@ require_root() { [[ $EUID -eq 0 ]] || abort "нужен root: sudo ./bootstrap.s
 
 require_platform() {
   . /etc/os-release
-  [[ ${ID:-} == ubuntu && ${VERSION_ID:-} =~ ^(22\.04|24\.04)$ ]] ||
-    abort "нужен Ubuntu 22.04 или 24.04, здесь ${ID:-?} ${VERSION_ID:-?}"
+  [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 ]] ||
+    abort "нужен Ubuntu 24.04 (GLIBC 2.39 baseline), здесь ${ID:-?} ${VERSION_ID:-?}"
   [[ $(dpkg --print-architecture) == amd64 ]] || abort "нужен amd64"
 }
 
@@ -174,20 +174,6 @@ waits_addr() {
   for attempt in $(seq 1 20); do
     ss -lnt | grep -q "$1" && return 0
     sleep 1
-  done
-  return 1
-}
-# Первая проба healthcheck'а — только по start-period=10s из Dockerfile, и docker ps показывает
-# "starting" до неё. Однострочный grep по статусу сразу за install.sh ронял этап на здоровом узле,
-# поэтому ждём статус healthy, а не угадываем в момент, когда проба ещё не запускалась.
-panel_is_healthy() {
-  local attempt id
-  for attempt in $(seq 1 30); do
-    id=$(docker ps -q -f name=awg-panel-panel | head -n1)
-    if [[ -n $id ]] && [[ "$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null)" == healthy ]]; then
-      return 0
-    fi
-    sleep 2
   done
   return 1
 }
@@ -268,22 +254,22 @@ stage_base() {
   export NEEDRESTART_MODE=a
   apt-get update -y >/dev/null
   apt-get -y full-upgrade >/dev/null
-  apt-get install -y linux-headers-generic dkms build-essential openssl ca-certificates \
-    curl iptables fail2ban uidmap make python3 python3-yaml gnupg git >/dev/null
+  apt-get install -y linux-headers-generic dkms build-essential binutils openssl ca-certificates \
+    curl iptables iproute2 fail2ban uidmap make jq gnupg git tar libsqlite3-0 >/dev/null
   apt-get install -y "linux-headers-$(uname -r)" >/dev/null 2>&1 || \
     warn "заголовков точно под $(uname -r) нет: после обновления ядра нужен reboot (по согласию) и повтор --stage awg"
   printf 'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.forwarding=1\n' > /etc/sysctl.d/99-awg-forward.conf
   printf 'net.core.rmem_max=16777216\nnet.core.wmem_max=16777216\n' > /etc/sysctl.d/99-hysteria.conf
   sysctl --system >/dev/null 2>&1 || true
-  command -v docker >/dev/null || { apt-get install -y docker.io docker-compose-v2 >/dev/null; systemctl enable --now docker; }
-  log "база готова, ядро $(uname -r), docker $(docker --version 2>/dev/null | awk '{print $3}')"
+  log "база готова, ядро $(uname -r); Docker для native-панели не устанавливается"
 }
 verify_base() {
   ck "заголовки ядра под $(uname -r) на месте" test -e "/lib/modules/$(uname -r)/build/include"
   ck "ip_forward = 1"                 test "$(sysctl -n net.ipv4.ip_forward)" = 1
   ck "iptables на месте"              test -x "$(command -v iptables)"
   ck "fail2ban установлен"            test -x "$(command -v fail2ban-client)"
-  ck "docker работает"                 docker info
+  ck "jq доступен для проверки профиля" test -x "$(command -v jq)"
+  ck "systemd доступен"                 systemctl --version
 }
 
 # ---------------------------------------------------------------- этап awg
@@ -295,7 +281,7 @@ amnezia_ppa() {
   # чужим ключом — значит собрать модуль ядра из ниоткуда.
   local fp
   fp=$(curl -s --max-time 25 "https://launchpad.net/api/1.0/~amnezia/+archive/ubuntu/ppa" |
-       python3 -c 'import json,sys; print(json.load(sys.stdin).get("signing_key_fingerprint",""))' | tr 'a-z' 'A-Z')
+       jq -r '.signing_key_fingerprint // ""' | tr 'a-z' 'A-Z')
   [[ ${fp^^} == "$AMNEZIA_PPA_FINGERPRINT" ]] ||
     abort "отпечаток ключа PPA = ${fp:-пусто}, ждали $AMNEZIA_PPA_FINGERPRINT — дальше не идём"
   install -d -m 0755 /etc/apt/keyrings
@@ -381,7 +367,7 @@ verify_awg() {
 
 # ---------------------------------------------------------------- этап panel
 stage_panel() {
-  note "этап panel: код панели, хост-агент, юниты, контейнер"
+  note "этап panel: нативная Rust-панель, host-agent, systemd и backup timer"
   local pwfile=$SECRETS_DIR/admin-password.txt
   if [[ ! -s $pwfile ]]; then
     openssl rand -base64 18 > "$pwfile"; chmod 600 "$pwfile"
@@ -395,13 +381,41 @@ stage_panel() {
     # с вопросами «где пароль» нельзя — поэтому хотя бы путь.
     log "пароль администратора уже создан ранее — читать из $pwfile (0600), в вывод его не печатаю"
   fi
-  # ADMIN_PASSWORD уходит окружением (не argv) только для первого запуска, когда в БД
-  # создаётся строка администратора; install.sh сам вычёркивает его из .env и печатает
-  # пароль лишь если он передан пустым — здесь он не пустой. umask 022 — как при ручном запуске:
-  # установщик создаёт каталоги под контейнер, и его права не должны зависеть от этого скрипта.
-  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN ADMIN_PASSWORD="$(cat "$pwfile")" PANEL_PORT=$PANEL_PORT \
-      ./install.sh --expose-firewall )
-  [[ -f $AGENT_CONF ]] || abort "install.sh не установил $AGENT_CONF"
+  # The source bundle does not contain Cargo's target/ directory. Release
+  # binaries are built on the operator's Linux/amd64 build host and transferred
+  # as a checksum-verified archive; the VPS does not need a Rust toolchain.
+  local release_dir="$SRC_DIR/target/release" release_tmp archive_entries
+  [[ -n "$AWG_PANEL_RELEASE_ARCHIVE" && -f "$AWG_PANEL_RELEASE_ARCHIVE" && ! -L "$AWG_PANEL_RELEASE_ARCHIVE" && -s "$AWG_PANEL_RELEASE_ARCHIVE" ]] ||
+    abort "release archive обязателен при каждом запуске этапа panel. Соберите scripts/package-rust-production.sh на Linux/amd64 и передайте AWG_PANEL_RELEASE_ARCHIVE=/path/to/awg-panel-rust-amd64.tar.gz"
+  [[ -f "$AWG_PANEL_RELEASE_ARCHIVE.sha256" && ! -L "$AWG_PANEL_RELEASE_ARCHIVE.sha256" && -s "$AWG_PANEL_RELEASE_ARCHIVE.sha256" ]] || abort "нет checksum sidecar: $AWG_PANEL_RELEASE_ARCHIVE.sha256"
+  awk -v expected="$(basename "$AWG_PANEL_RELEASE_ARCHIVE")" \
+    'NF != 2 || length($1) != 64 || $1 ~ /[^[:xdigit:]]/ || $2 != expected { bad=1 } END { exit bad }' \
+    "$AWG_PANEL_RELEASE_ARCHIVE.sha256" || abort "release sidecar содержит неожиданный формат или путь"
+  ( cd "$(dirname "$AWG_PANEL_RELEASE_ARCHIVE")" && sha256sum -c "$(basename "$AWG_PANEL_RELEASE_ARCHIVE").sha256" ) ||
+    abort "release archive checksum verification failed"
+  release_tmp=$(mktemp -d)
+  archive_entries=$(tar -tzf "$AWG_PANEL_RELEASE_ARCHIVE" | sort | tr '\n' ' ')
+  [[ "$archive_entries" == "SHA256SUMS host-agent panel-web " ]] || abort "release archive содержит неожиданный набор файлов: $archive_entries"
+  tar -tvzf "$AWG_PANEL_RELEASE_ARCHIVE" | awk 'substr($0, 1, 1) != "-" { bad=1 } END { exit bad }' ||
+    abort "release archive должен содержать только обычные файлы, без ссылок и каталогов"
+  tar --no-same-owner --no-same-permissions -xzf "$AWG_PANEL_RELEASE_ARCHIVE" -C "$release_tmp"
+  for artifact in host-agent panel-web SHA256SUMS; do
+    [[ -f "$release_tmp/$artifact" && ! -L "$release_tmp/$artifact" ]] || abort "release artifact $artifact is not a regular file"
+  done
+  awk 'NF != 2 || length($1) != 64 || $1 ~ /[^[:xdigit:]]/ || ($2 != "host-agent" && $2 != "panel-web") { bad=1 } { seen[$2]++ } END { if (bad || seen["host-agent"] != 1 || seen["panel-web"] != 1) exit 1 }' \
+    "$release_tmp/SHA256SUMS" || abort "SHA256SUMS must contain exactly host-agent and panel-web"
+  ( cd "$release_tmp" && sha256sum -c SHA256SUMS ) || abort "release archive checksum verification failed"
+  # Always replace target/release from the verified archive. Existing binaries
+  # must never skip checksum verification on a bootstrap rerun.
+  install -d -m 755 "$release_dir"
+  install -o root -g root -m 0755 "$release_tmp/host-agent" "$release_dir/host-agent"
+  install -o root -g root -m 0755 "$release_tmp/panel-web" "$release_dir/panel-web"
+  rm -rf -- "$release_tmp"
+  # Пароль передаётся через закрытый файл, не через argv и не через environment.
+  # Production installer не запускает Docker и не меняет upstream engine services.
+  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN INTERFACE=$AWG_IF PANEL_BIND=0.0.0.0 PANEL_PORT=$PANEL_PORT \
+      ./install-rust-production.sh --profile full --admin-password-file "$pwfile" --defer-profile-engines )
+  [[ -f $AGENT_CONF ]] || abort "Rust installer не установил $AGENT_CONF"
   conf_set INTERFACE "$AWG_IF"
   conf_set INTERFACE_CONFIG "/etc/amnezia/amneziawg/${AWG_IF}.conf"
   conf_set PEERS_DIR "/etc/amnezia/amneziawg/panel-peers"
@@ -410,18 +424,21 @@ stage_panel() {
   conf_set ENDPOINT_DEV "$UPLINK"
   conf_set PUBLIC_ENDPOINT "$PUBLIC_HOST"
   restart_agent
+  if command -v ufw >/dev/null 2>&1 && ufw status | grep -q 'Status: active'; then
+    ufw allow "$PANEL_PORT/tcp" comment 'AWG panel'
+  fi
 }
 verify_panel() {
-  ck "контейнер healthy"               panel_is_healthy
-  ck "healthz 200 на 127.0.0.1:$PANEL_PORT" bash -c "test \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PANEL_PORT/healthz) = 200"
+  ck "Rust panel healthz 200"           bash -c "test \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PANEL_PORT/healthz) = 200"
   ck "страница входа 200"              bash -c "test \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PANEL_PORT/login) = 200"
-  ck "агент активен"                    unit_active awg-panel-agent
+  ck "Rust panel unit активен"         unit_active awg-panel
+  ck "Rust agent unit активен"         unit_active awg-panel-agent
+  ck "AWG peers apply unit активен"    unit_active awg-panel-peers
   ck "сокет агента есть"                 test -S /run/awg-panel/agent.sock
-  ck "tmpfiles-декларация /run/awg-panel" test -e /etc/tmpfiles.d/awg-panel.conf
-  ck "peers-юнит включён"                unit_enabled awg-panel-peers
   ck "бэкап-таймер включён"              unit_enabled awg-panel-backup.timer
-  ck "БД панели читается только владельцем" bash -c "test \$(stat -c %a $APP_DIR/data/panel.sqlite3) = 600"
+  ck "БД панели читается только владельцем" bash -c "test \$(stat -c %a /var/lib/awg-panel/panel.sqlite3) = 600"
   ck "ключ бэкапов 0600"                 test "$(stat -c %a $HOST_DIR/backup.key)" = 600
+  ck "backup key существует"             test -s "$HOST_DIR/backup.key"
   ck_warn "агент не падал на NAMESPACE за сутки" bash -c "test \$(journalctl -u awg-panel-agent --since -24h --no-pager | grep -c 226/NAMESPACE) = 0"
 }
 
@@ -615,16 +632,36 @@ stage_fail2ban() {
     [[ $entry =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]] ||
       abort "OPERATOR_IPS='$OPERATOR_IPS': '$entry' не IPv4 и не CIDR. Нужен ваш реальный egress-адрес, без скобок и слов"
   done
-  # install.sh здесь — только ради jail-файлов, но он пересобирает контейнер и печатает строку
-  # доступа: без этих переменных он отчитался бы «127.0.0.1:5000, login admin» про живую панель.
-  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN PANEL_PORT=$PANEL_PORT \
-      ./install.sh --with-fail2ban --expose-firewall )
+  command -v fail2ban-client >/dev/null 2>&1 || abort "fail2ban не установлен (apt-get install fail2ban)"
+  install -d -m 755 /etc/fail2ban/jail.d /etc/fail2ban/filter.d
+  local target
+  target=/etc/fail2ban/jail.d/awg-panel.conf
+  if [[ -f $target ]] && ! grep -q 'managed by awg-panel native installer' "$target"; then
+    abort "$target существует и не принадлежит native installer; ручная сверка обязательна"
+  fi
+  sed -e "s|__PANEL_PORT__|${PANEL_PORT}|g" -e "s|__HY2_PORT__|${HY2_PORT}|g" \
+    "$SRC_DIR/host-agent/fail2ban-native/awg-panel.conf" > "$target"
+  for target in awg-panel.conf awg-hy2.conf; do
+    local source="$SRC_DIR/host-agent/fail2ban/filter.d/$target"
+    local destination="/etc/fail2ban/filter.d/$target"
+    [[ -f $source ]] || abort "нет фильтра $source"
+    if [[ -f $destination ]] && ! grep -q 'managed by awg-panel native installer' "$destination"; then
+      abort "$destination существует и не принадлежит native installer; ручная сверка обязательна"
+    fi
+    { echo '# managed by awg-panel native installer'; cat "$source"; } > "$destination"
+    chmod 644 "$destination"
+  done
   # ignoreip — список через пробел; запятую в значение из окружения вставляют по привычке, и она
   # склеила бы два адреса в один неверный токен.
   OPERATOR_IPS=${OPERATOR_IPS//,/ }
+  if [[ -f /etc/fail2ban/jail.d/awg-panel.local ]] &&
+     ! grep -q 'managed by awg-panel native installer' /etc/fail2ban/jail.d/awg-panel.local; then
+    abort "/etc/fail2ban/jail.d/awg-panel.local существует и не принадлежит native installer"
+  fi
   sed -e "s|__OPERATOR_IPS__|${OPERATOR_IPS} ${PUBLIC_HOST}|" \
-    "$SRC_DIR/host-agent/fail2ban/jail.d/awg-panel.local.example" > /etc/fail2ban/jail.d/awg-panel.local
+    "$SRC_DIR/host-agent/fail2ban-native/awg-panel.local.example" > /etc/fail2ban/jail.d/awg-panel.local
   chmod 600 /etc/fail2ban/jail.d/awg-panel.local
+  systemctl enable --now fail2ban
   systemctl restart fail2ban; sleep 3
 }
 verify_fail2ban() {
@@ -635,14 +672,8 @@ verify_fail2ban() {
   ck "jail recidive поднят"                fail2ban-client status recidive
   ck "maxretry = 2"                         test "$(fail2ban-client get awg-panel maxretry)" = 2
   ck "адрес узла в ignoreip панели"         bash -c "fail2ban-client get awg-panel ignoreip | grep -qF '$PUBLIC_HOST'"
-  # Проверка именно перехода, а не наличия цепочки: f2b-panel создаётся всегда, а без
-  # «DOCKER-USER -> f2b-panel» бан панели не трогает трафик. Так вышло на 09.11 после
-  # перезагрузки — fail2ban поднялся за пять секунд до dockerd, actionstart не нашёл
-  # цепочки и молча оставил jail без фильтра.
-  if ! ck "бан панели живёт в DOCKER-USER"  bash -c "iptables -S DOCKER-USER | grep -q f2b-panel"; then
-    warn "  починка: systemctl restart fail2ban (после этой правки переход доставляется и при бане)"
-  fi
-  ck "fail2ban стартует после docker"       bash -c "systemctl cat fail2ban | grep -qE '^After=docker[.]service$'"
+  ck "jail awg-panel ограничивает TCP-порт панели" bash -c "fail2ban-client get awg-panel port | grep -q '$PANEL_PORT'"
+  ck "jail awg-hy2 ограничивает UDP-порт"          bash -c "fail2ban-client get awg-hy2 port | grep -q '$HY2_PORT'"
   # Jail sshd наследует ignoreip из [DEFAULT], и проверка «адрес узла в ignoreip панели» про самого
   # оператора ничего не говорит: на 09.11 в ignoreip лежал плейсхолдер, а оператор улетел в бан со
   # своими же клиентами. Сравнивать имеет смысл только когда OPERATOR_IPS передан.
@@ -674,6 +705,18 @@ print_access() {
   fi
   secret "ВНИМАНИЕ: смените пароль при первом входе — пока must_change = 1, панель пускает только на /password."
   secret "Первоначальный пароль всегда можно перечитать с узла: sudo cat $pwfile (0600; в лог прогона он не писался)"
+}
+
+run_initial_backup() {
+  note "создание первой зашифрованной резервной копии полного стека"
+  systemctl start awg-panel-backup.service || abort "native backup service завершился ошибкой; смотрите journalctl -u awg-panel-backup"
+  local latest mode
+  latest=$(find /var/backups/awg-panel -maxdepth 1 -type f -name 'awg-panel-*.tar.gz.enc' -printf '%T@ %p\n' |
+    sort -nr | head -n1 | cut -d' ' -f2-)
+  [[ -n $latest && -s $latest ]] || abort "backup service завершился без архива"
+  mode=$(stat -c '%a' "$latest")
+  [[ $mode == 600 ]] || abort "права архива $latest = $mode, ожидалось 600"
+  log "первая резервная копия создана: $latest (0600)"
 }
 
 # ---------------------------------------------------------------- --check
@@ -731,6 +774,7 @@ main() {
   if [[ -n $only ]]; then
     log "этап $only завершён; полный отчёт: sudo ./bootstrap.sh --check"
   else
+    run_initial_backup
     do_check || warn "есть непройденные проверки — см. [FAIL] и [ВНИМ]"
     print_access
     log "Дальше: создать первого клиента в каждом протоколе и проверить выдаваемые профили (§1 runbook)."

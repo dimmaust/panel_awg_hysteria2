@@ -9,7 +9,7 @@
   <article><span>ИНТЕРФЕЙС</span><strong>{{ awg.interface or '—' }}</strong><small>UDP {{ awg.port or '—' }}</small></article>
   <article><span>PEER В РАНТАЙМЕ</span><strong class="{{ 'ok' if awg.available else 'warn' }}">{{ awg.peers if awg.peers is not none else '—' }}</strong><small>панель: {{ awg.managed }} активн. · {{ awg.disabled }} отключ.</small></article>
   <article><span>В СЕТИ СЕЙЧАС</span><strong class="{{ 'ok' if live.awg_online + live.hy2_online + live.mt_online else 'warn' }}">{{ live.awg_online + live.hy2_online + live.mt_online }}</strong><small>AWG {{ live.awg_online }} из {{ live.awg_total }} · Hysteria2 {{ live.hy2_online }} из {{ live.hy2_total }} · MTProto {{ live.mt_online }} из {{ live.mt_total }}</small><small>PEER {{ users }} · включено {{ active }} · снимок {{ live.taken_at }}</small>
-    {% for source, text in live.errors.items() %}<small class="warn">{{ source | upper }}: {{ text }}</small>{% endfor %}
+    {% for source, text in live.errors | items %}<small class="warn">{{ source | upper }}: {{ text }}</small>{% endfor %}
     <small><a href="/users">кто именно →</a></small></article>
   <article><span>MTPROTO / TELEMT</span>
     {% if mt.error %}<strong class="warn">ОШИБКА API</strong><small>{{ mt.error }}</small>

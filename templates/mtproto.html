@@ -20,8 +20,8 @@
 {% if mt.error %}
 <p class="warning"><span class="eyebrow">CONTROL API НЕ ОТВЕТИЛ</span>{{ mt.error }} Клиенты и домены не показаны — движок их не подтвердил, панель не выдаёт статусы по своей фантазии.</p>
 {% else %}
-{% if live.errors.get('mtproto') %}
-<p class="warning"><span class="eyebrow">ОПРОС ОНЛАЙНА НЕ УДАЛСЯ</span>{{ live.errors.get('mtproto') }} Чипы «в сети» по MTProto не показаны, пока движок не ответит.</p>
+{% if live.errors.mtproto %}
+<p class="warning"><span class="eyebrow">ОПРОС ОНЛАЙНА НЕ УДАЛСЯ</span>{{ live.errors.mtproto }} Чипы «в сети» по MTProto не показаны, пока движок не ответит.</p>
 {% endif %}
 <article class="inspection"><span class="eyebrow">НОВЫЙ КЛИЕНТ</span>
   <form method="post" action="/mtproto">

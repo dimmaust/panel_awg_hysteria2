@@ -1,5 +1,7 @@
 .git
 .github
+/target
+**/target
 .venv
 .pytest_cache
 .pytest-tmp

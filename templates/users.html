@@ -6,7 +6,7 @@
 {% block crumb_note %}<span class="muted">{{ awg.summary }} · в сети {{ live.awg_online }} из {{ live.awg_total }} AWG и {{ live.hy2_online }} из {{ live.hy2_total }} Hysteria2 · снимок узла в {{ live.taken_at }}</span>{% endblock %}
 {% block panel %}
 {% if live.errors %}
-  {% for source, text in live.errors.items() %}
+  {% for source, text in live.errors | items %}
   <p class="warning"><span class="eyebrow">ИСТОЧНИК {{ source | upper }} НЕ ОТВЕТИЛ</span>{{ text }} Статусы «в сети» по этому протоколу не показаны — узел их не подтвердил.</p>
   {% endfor %}
 {% endif %}

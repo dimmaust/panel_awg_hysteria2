@@ -1,0 +1,39 @@
+name: awg-panel-rust
+
+services:
+  panel:
+    build:
+      context: .
+      dockerfile: Dockerfile.rust
+    image: awg-panel:rust-local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /var/lib/awg-panel
+      AGENT_SOCKET: /run/awg-panel/agent.sock
+      AGENT_TIMEOUT: "5"
+      # PANEL_BIND/PANEL_PORT in .env describe the host publish address/port.
+      # The process inside the container must always listen on 0.0.0.0:5000.
+      PANEL_BIND: 0.0.0.0
+      PANEL_PORT: "5000"
+    ports:
+      - "${PANEL_BIND:-127.0.0.1}:${PANEL_PORT:-5000}:5000"
+    volumes:
+      - ./data:/var/lib/awg-panel
+      - /var/log/awg-panel:/var/log/awg-panel
+      - /run/awg-panel:/run/awg-panel:ro
+    group_add:
+      - "10001"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

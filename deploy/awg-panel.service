@@ -1,0 +1,42 @@
+[Unit]
+Description=AWG Console native Rust web panel
+After=network-online.target awg-panel-agent.service
+Wants=network-online.target
+Requires=awg-panel-agent.service
+
+[Service]
+Type=simple
+User=awg-panel
+Group=awg-panel
+EnvironmentFile=/etc/awg-panel/panel.env
+Environment=DATA_DIR=/var/lib/awg-panel
+Environment=AGENT_SOCKET=/run/awg-panel/agent.sock
+Environment=AGENT_TIMEOUT=5
+Environment=AUDIT_LOG=/var/log/awg-panel/audit.log
+WorkingDirectory=/var/lib/awg-panel
+ExecStart=/usr/local/bin/panel-web
+Restart=on-failure
+RestartSec=2
+UMask=0077
+StateDirectory=awg-panel
+StateDirectoryMode=0750
+LogsDirectory=awg-panel
+LogsDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/awg-panel /var/log/awg-panel
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target
