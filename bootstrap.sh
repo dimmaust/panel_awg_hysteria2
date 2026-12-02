@@ -153,6 +153,29 @@ token_url_code() { # <ключ agent.conf> <url>
 is_http() { local key=$1 url=$2 want=$3; [[ "$(token_url_code "$key" "$url")" == "$want" ]]; }
 unit_active() { [[ "$(systemctl is-active "$1")" == active ]]; }
 unit_enabled() { [[ "$(systemctl is-enabled "$1" 2>/dev/null)" == enabled ]]; }
+fail2ban_port_matches() {
+  # Fail2ban 1.x does not implement `fail2ban-client get <jail> port`.
+  # Inspect the daemon's parsed effective configuration instead of asking
+  # for an unsupported runtime getter.
+  local jail=$1 expected=$2
+  # `-d` prints one Python-list command per line. The configured port is
+  # nested in the jail's multi-set action command, not a top-level `set`.
+  fail2ban-client -d 2>/dev/null | python3 -c '
+import ast, sys
+jail, expected = sys.argv[1:]
+needle = repr(["port", expected])
+for line in sys.stdin:
+    try:
+        command = ast.literal_eval(line)
+    except (SyntaxError, ValueError):
+        continue
+    if (isinstance(command, list) and len(command) > 3
+            and command[:3] == ["multi-set", jail, "action"]
+            and needle in repr(command)):
+        raise SystemExit(0)
+raise SystemExit(1)
+' "$jail" "$expected"
+}
 listens_tcp() { ss -lnt | grep -qE ":$1\b"; }
 listens_udp() { ss -lun | grep -qE ":$1\b"; }
 # waits <tcp|udp> <порт>: юнит становится active раньше, чем процесс поднимает listener, —
@@ -408,7 +431,10 @@ PY
   ( cd "$(dirname "$AWG_PANEL_RELEASE_ARCHIVE")" && sha256sum -c "$(basename "$AWG_PANEL_RELEASE_ARCHIVE").sha256" ) ||
     abort "release archive checksum verification failed"
   release_tmp=$(mktemp -d)
-  archive_entries=$(tar -tzf "$AWG_PANEL_RELEASE_ARCHIVE" | sort | tr '\n' ' ')
+  # Archive validation must be independent of the server's locale. In some
+  # locales lowercase names sort before uppercase names, which rejects the
+  # valid SHA256SUMS/host-agent/panel-web bundle.
+  archive_entries=$(tar -tzf "$AWG_PANEL_RELEASE_ARCHIVE" | LC_ALL=C sort | tr '\n' ' ')
   [[ "$archive_entries" == "SHA256SUMS host-agent panel-web " ]] || abort "release archive содержит неожиданный набор файлов: $archive_entries"
   tar -tvzf "$AWG_PANEL_RELEASE_ARCHIVE" | awk 'substr($0, 1, 1) != "-" { bad=1 } END { exit bad }' ||
     abort "release archive должен содержать только обычные файлы, без ссылок и каталогов"
@@ -686,8 +712,8 @@ verify_fail2ban() {
   ck "jail recidive поднят"                fail2ban-client status recidive
   ck "maxretry = 2"                         test "$(fail2ban-client get awg-panel maxretry)" = 2
   ck "адрес узла в ignoreip панели"         bash -c "fail2ban-client get awg-panel ignoreip | grep -qF '$PUBLIC_HOST'"
-  ck "jail awg-panel ограничивает TCP-порт панели" bash -c "fail2ban-client get awg-panel port | grep -q '$PANEL_PORT'"
-  ck "jail awg-hy2 ограничивает UDP-порт"          bash -c "fail2ban-client get awg-hy2 port | grep -q '$HY2_PORT'"
+  ck "jail awg-panel ограничивает TCP-порт панели" fail2ban_port_matches awg-panel "$PANEL_PORT"
+  ck "jail awg-hy2 ограничивает UDP-порт"          fail2ban_port_matches awg-hy2 "$HY2_PORT"
   # Jail sshd наследует ignoreip из [DEFAULT], и проверка «адрес узла в ignoreip панели» про самого
   # оператора ничего не говорит: на 09.11 в ignoreip лежал плейсхолдер, а оператор улетел в бан со
   # своими же клиентами. Сравнивать имеет смысл только когда OPERATOR_IPS передан.

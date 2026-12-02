@@ -352,6 +352,18 @@ def test_operator_address_is_required_in_the_sshd_ignoreip() -> None:
     assert 'fail2ban-client get sshd ignoreip | grep -qF' in body
 
 
+def test_fail2ban_port_verification_uses_effective_config_not_unsupported_getter() -> None:
+    helper = code(func_body("fail2ban_port_matches"))
+    assert "fail2ban-client -d" in helper
+    assert 'command[:3] == ["multi-set", jail, "action"]' in helper
+    assert 'needle = repr(["port", expected])' in helper
+    body = code(func_body("verify_fail2ban"))
+    assert "fail2ban_port_matches awg-panel \"$PANEL_PORT\"" in body
+    assert "fail2ban_port_matches awg-hy2 \"$HY2_PORT\"" in body
+    assert "fail2ban-client get awg-panel port" not in body
+    assert "fail2ban-client get awg-hy2 port" not in body
+
+
 def test_native_fail2ban_uses_host_input_chains_not_docker() -> None:
     config = (ROOT / "host-agent" / "fail2ban-native" / "awg-panel.conf").read_text("utf-8")
     assert "iptables-multiport[name=awg-panel" in config
@@ -364,7 +376,8 @@ def test_native_fail2ban_uses_host_input_chains_not_docker() -> None:
     assert "systemctl enable --now fail2ban" in body
     verify = code(func_body("verify_fail2ban"))
     assert "unit_active fail2ban" in verify
-    assert "fail2ban-client get awg-panel port" in verify
+    assert "fail2ban_port_matches awg-panel" in verify
+    assert "fail2ban_port_matches awg-hy2" in verify
 
 
 def test_listener_checks_wait_for_the_process() -> None:
