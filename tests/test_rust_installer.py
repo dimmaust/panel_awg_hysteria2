@@ -29,6 +29,8 @@ def test_installer_is_explicitly_full_profile_and_clean_cutover_only() -> None:
     assert "--admin-password " not in INSTALLER
     assert "--admin-password-file" in INSTALLER
     assert "--defer-profile-engines" in INSTALLER
+    assert 'readonly PANEL_BIND=0.0.0.0' in INSTALLER
+    assert '[[ "$PANEL_BIND" == 0.0.0.0 ]]' in INSTALLER
 
 
 def test_bootstrap_defers_only_hysteria_and_telemt_until_after_panel_start() -> None:
@@ -83,6 +85,9 @@ def test_installer_checks_required_tools_and_profile_engine_presence() -> None:
     assert "systemctl is-active --quiet telemt.service" in INSTALLER
     assert "refusing to replace an existing panel service" in INSTALLER
     assert "refusing to replace an existing backup service" in INSTALLER
+    assert 'systemctl show -p MainPID --value awg-panel.service' in INSTALLER
+    assert 'pid=$panel_pid,' in INSTALLER
+    assert 'TCP port $PANEL_PORT is occupied by a process other than awg-panel.service' in INSTALLER
 
 
 def test_production_os_and_glibc_baseline_is_ubuntu_2404() -> None:
@@ -133,3 +138,19 @@ def test_fail2ban_native_config_is_not_docker_specific() -> None:
     assert "awg-panel-docker" not in config
     assert "__PANEL_PORT__" in config
     assert "__HY2_PORT__" in config
+
+
+def test_release_workflow_runs_regression_checks_before_packaging() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "publish-production.yml").read_text(encoding="utf-8")
+    checks = workflow.split("- name: Run Rust, Python and shell regression checks", 1)[1].split(
+        "- name: Build and package Rust production binaries", 1
+    )[0]
+    for command in (
+        "cargo fmt --all -- --check",
+        "cargo test --locked --workspace",
+        "cargo clippy --locked --workspace --all-targets -- -D warnings",
+        "python3 -m pip install -r requirements-dev.txt",
+        "python3 -m pytest -q",
+        "bash -n \"$script\"",
+    ):
+        assert command in checks

@@ -141,7 +141,10 @@ if [[ -f /opt/awg-panel/data/panel.sqlite3 && ! -e "$DATA_DIR/panel.sqlite3" ]];
 fi
 
 if ss -ltnH "sport = :$PANEL_PORT" | grep -q .; then
-    if ! systemctl is-active --quiet awg-panel.service; then fail "TCP port $PANEL_PORT is occupied by another process"; fi
+    panel_pid="$(systemctl show -p MainPID --value awg-panel.service 2>/dev/null || true)"
+    [[ "$panel_pid" =~ ^[1-9][0-9]*$ ]] || fail "TCP port $PANEL_PORT is occupied but awg-panel.service has no active MainPID"
+    ss -ltnpH "sport = :$PANEL_PORT" | grep -Fq "pid=$panel_pid," ||
+        fail "TCP port $PANEL_PORT is occupied by a process other than awg-panel.service (PID $panel_pid)"
 fi
 
 if [[ ! -e "$DATA_DIR/panel.sqlite3" && -z "$ADMIN_PASSWORD_FILE" ]]; then

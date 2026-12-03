@@ -28,6 +28,17 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.93.1 --profile minimal
 
+      - name: Run Rust, Python and shell regression checks
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          python3 -m pip install -r requirements-dev.txt
+          python3 -m pytest -q
+          for script in bootstrap.sh install-online.sh install-rust-production.sh install.sh install-rust-staging.sh scripts/*.sh; do
+            bash -n "$script"
+          done
+
       - name: Build and package Rust production binaries
         run: |
           chmod +x scripts/package-rust-production.sh scripts/package-deployment-source.sh

@@ -92,7 +92,9 @@ def test_host_updates_are_checked_and_confirmed_before_install_stages() -> None:
     assert "apt-get -y full-upgrade" in body
     assert 'n|no)' in body
     assert '""|y|yes)' in body
-    assert "stdin не является терминалом" in body
+    assert '[[ -r /dev/tty && -w /dev/tty ]]' in body
+    assert 'read -r -p "  Установить обновления сейчас? [Y/n]: " answer </dev/tty' in body
+    assert "/dev/tty недоступен: выбран вариант по умолчанию — установить обновления" in body
     assert "apt-get -y full-upgrade" not in code(func_body("stage_base"))
     main = func_body("main")
     assert main.index("require_platform") < main.index("prepare_system_updates") < main.index("detect_uplink")
@@ -483,12 +485,16 @@ def test_bootstrap_validates_public_bind_and_panel_port_before_install() -> None
     assert '10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535' in BOOTSTRAP
     assert 'case $PANEL_PORT in 22|80|443|9091|9999)' in BOOTSTRAP
     panel = code(func_body("stage_panel"))
-    assert 'listener.bind(("0.0.0.0", int(sys.argv[1])))' in panel
+    assert 'ss -ltnpH "sport = :$PANEL_PORT"' in panel
+    assert 'systemctl show -p MainPID --value awg-panel.service' in panel
+    assert 'pid=$panel_pid,' in panel
+    assert 'listener.bind(("0.0.0.0", int(sys.argv[1])))' not in panel
     assert 'PANEL_PORT/tcp' in code(func_body("stage_panel"))
-    assert '0\\.0\\.0\\.0:$PANEL_PORT' in code(func_body("verify_panel"))
+    assert r'0\\.0\\.0\\.0:$PANEL_PORT' in code(func_body("verify_panel"))
     assert 'SSH tunnel' not in code(func_body("print_access"))
     native_installer = (ROOT / "install-rust-production.sh").read_text("utf-8")
-    assert 'PANEL_BIND=0.0.0.0' in native_installer
+    assert 'readonly PANEL_BIND=0.0.0.0' in native_installer
+    assert 'PANEL_BIND="$PANEL_BIND"' not in panel
     assert 'PANEL_BIND="${PANEL_BIND:-127.0.0.1}"' not in native_installer
     assert 'the production panel must listen on 0.0.0.0' in native_installer
 
@@ -498,9 +504,27 @@ def test_bootstrap_validates_public_bind_and_panel_port_before_install() -> None
 
 
 def test_hysteria_auth_and_stats_stay_on_loopback() -> None:
-    assert "http://127.0.0.1:${PANEL_PORT}/authenticate" in code(func_body("stage_hysteria"))
-    assert re.search(r"^trafficStats:\n  listen: 127\.0\.0\.1:", HY2_TEMPLATE, re.M)
+    body = code(func_body("stage_hysteria"))
+    assert "http://127.0.0.1:${PANEL_PORT}/authenticate" in body
+    assert re.search(r"^trafficStats:\n  listen: 127\.0\.0\.1:__HY2_STATS_PORT__", HY2_TEMPLATE, re.M)
+    assert 's|__HY2_STATS_PORT__|${HY2_STATS_PORT}|g' in body
+    assert 'conf_set HYSTERIA_STATS_URL "http://127.0.0.1:${HY2_STATS_PORT}"' in body
+    assert 'Traffic Stats must listen only on 127.0.0.1' in body
+    assert 'Configured Traffic Stats port conflicts with panel or Telemt API' in body
+    assert "grep -q '^  type: http$'" in body
+    assert 'ss -lunpH "sport = :$HY2_PORT"' in body
+    assert 'ss -ltnpH "sport = :$HY2_STATS_PORT"' in body
+    assert 'openssl x509 -in "$cert" -noout -checkip "$PUBLIC_HOST" -checkend 86400' in body
+    assert 'openssl x509 -in "$cert" -pubkey' in body
+    assert 'stats_port=$(awk' in body
+    assert 'HY2_STATS_PORT=$stats_port' in body
+    assert 'systemctl restart hysteria-server.service' in body
+    assert 'if ! systemctl is-active --quiet hysteria-server.service || [[ $FORCE_CONFIG == 1 || $restart_required == 1 || $tls_changed == 1 ]]' in body
     assert "http://127.0.0.1:$PANEL_PORT/authenticate" in code(func_body("verify_hysteria"))
+    verify = code(func_body("verify_hysteria"))
+    assert "127.0.0.1:$HY2_STATS_PORT" in verify
+    assert "TLS certificate valid" in verify
+    assert "TLS private key valid" in verify
 
 
 def test_secrets_leave_the_script_only_through_files_and_environment() -> None:

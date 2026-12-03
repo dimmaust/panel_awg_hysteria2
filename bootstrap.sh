@@ -133,11 +133,14 @@ prepare_system_updates() {
 
   printf '  К обновлению: %s пакетов; к удалению: %s пакетов\n' "$update_count" "$remove_count"
   printf '%s\n' "$simulation" | awk '/^Inst / { print "    обновить: " $2 } /^Remv / { print "    удалить:  " $2 }'
-  if [[ -t 0 ]]; then
-    read -r -p "  Установить обновления сейчас? [Y/n]: " answer
+  # The online entrypoint may itself be started through `curl | sudo bash`.
+  # Read from the controlling terminal explicitly so the pipeline stdin can
+  # never suppress the confirmation prompt or consume an unrelated input.
+  if [[ -r /dev/tty && -w /dev/tty ]]; then
+    read -r -p "  Установить обновления сейчас? [Y/n]: " answer </dev/tty
   else
     answer=""
-    log "stdin не является терминалом: выбран вариант по умолчанию — установить обновления"
+    log "/dev/tty недоступен: выбран вариант по умолчанию — установить обновления"
   fi
 
   case "${answer,,}" in
@@ -430,15 +433,16 @@ verify_awg() {
 stage_panel() {
   note "этап panel: нативная Rust-панель, host-agent, systemd и backup timer"
   local pwfile=$SECRETS_DIR/admin-password.txt
-  # The online installer probes the port before downloading the release bundle;
-  # re-check immediately before installing the listener to catch a port race.
-  python3 - "$PANEL_PORT" <<'PY' || abort "TCP-порт панели $PANEL_PORT уже занят"
-import socket
-import sys
-
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-    listener.bind(("0.0.0.0", int(sys.argv[1])))
-PY
+  # Re-runs accept only the listener owned by our own systemd panel service.
+  # Any unrelated process on the requested port remains a hard failure.
+  if ss -ltnH "sport = :$PANEL_PORT" | grep -q .; then
+    local panel_pid
+    panel_pid=$(systemctl show -p MainPID --value awg-panel.service 2>/dev/null || true)
+    [[ "$panel_pid" =~ ^[1-9][0-9]*$ ]] || abort "Panel TCP port $PANEL_PORT is occupied but awg-panel.service has no active MainPID"
+    ss -ltnpH "sport = :$PANEL_PORT" | grep -Fq "pid=$panel_pid," ||
+      abort "Panel TCP port $PANEL_PORT belongs to a process other than awg-panel.service (PID $panel_pid)"
+    log "Panel TCP port $PANEL_PORT is already owned by awg-panel.service (PID $panel_pid); rerun allowed"
+  fi
   if [[ ! -s $pwfile ]]; then
     openssl rand -base64 18 > "$pwfile"; chmod 600 "$pwfile"
     ADMIN_PASSWORD_FRESH=1
@@ -486,7 +490,7 @@ PY
   rm -rf -- "$release_tmp"
   # Пароль передаётся через закрытый файл, не через argv и не через environment.
   # Production installer не запускает Docker и не меняет upstream engine services.
-  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN INTERFACE=$AWG_IF PANEL_BIND=$PANEL_BIND PANEL_PORT=$PANEL_PORT \
+  ( cd "$SRC_DIR" && umask 022 && ADMIN_LOGIN=$ADMIN_LOGIN INTERFACE=$AWG_IF PANEL_PORT=$PANEL_PORT \
       ./install-rust-production.sh --profile full --admin-password-file "$pwfile" --defer-profile-engines )
   [[ -f $AGENT_CONF ]] || abort "Rust installer не установил $AGENT_CONF"
   conf_set INTERFACE "$AWG_IF"
@@ -518,66 +522,142 @@ verify_panel() {
 
 # ---------------------------------------------------------------- этап hysteria
 stage_hysteria() {
-  note "этап hysteria: Hysteria2 $HYSTERIA_VERSION на udp/$HY2_PORT, авторизация через панель"
+  note "Hysteria2 stage: version $HYSTERIA_VERSION, UDP port $HY2_PORT, panel authentication"
   local bin=/usr/local/bin/hysteria dir=/etc/hysteria
-  local conf=$dir/config.yaml
-  if [[ -x $bin ]] && hysteria version 2>&1 | grep -qE "Version:[[:space:]]*$HYSTERIA_VERSION"; then
-    log "бинарник уже $HYSTERIA_VERSION — скачивание пропущено"
+  local conf=$dir/config.yaml cert=$dir/tls.crt key=$dir/tls.key
+  local stats_file=$SECRETS_DIR/hy2-stats-secret obfs_file=$SECRETS_DIR/hy2-obfs-password
+  local stats obfs stats_port config_port cert_tmp key_tmp conf_tmp restart_required=0 tls_changed=0
+
+  [[ $HY2_PORT =~ ^[0-9]+$ ]] && (( 10#$HY2_PORT >= 1 && 10#$HY2_PORT <= 65535 )) || abort "HY2_PORT must be between 1 and 65535"
+  [[ $HY2_STATS_PORT =~ ^[0-9]+$ ]] && (( 10#$HY2_STATS_PORT >= 1024 && 10#$HY2_STATS_PORT <= 65535 )) || abort "HY2_STATS_PORT must be between 1024 and 65535"
+  (( HY2_STATS_PORT != PANEL_PORT && HY2_STATS_PORT != 9091 )) || abort "HY2_STATS_PORT conflicts with panel or Telemt API port"
+
+  if [[ -x $bin ]] && "$bin" version 2>&1 | grep -qE "Version:[[:space:]]*$HYSTERIA_VERSION"; then
+    log "Hysteria2 binary $HYSTERIA_VERSION already installed; download skipped"
   else
     local url="https://github.com/apernet/hysteria/releases/download/app/$HYSTERIA_VERSION/hysteria-linux-amd64"
     curl -fsSL --max-time 300 -o "$bin.tmp" "$url"
     local actual
     actual=$(sha256sum "$bin.tmp" | awk '{print $1}')
-    [[ $actual == "$HYSTERIA_SHA256" ]] || { rm -f "$bin.tmp"; abort "sha256 Hysteria2 = $actual, ждали $HYSTERIA_SHA256 — бинарник удалён, стоп"; }
-    mv "$bin.tmp" "$bin"; chmod 755 "$bin"
+    [[ $actual == "$HYSTERIA_SHA256" ]] || { rm -f "$bin.tmp"; abort "Hysteria2 SHA-256 mismatch: got $actual, expected $HYSTERIA_SHA256"; }
+    install -o root -g root -m 0755 "$bin.tmp" "$bin"
+    rm -f "$bin.tmp"
+    restart_required=1
   fi
-  install -d -m 700 "$dir"
-  if [[ -s $dir/tls.crt && $FORCE_CONFIG != 1 ]]; then
-    log "сертификат уже есть — не трогаю"
+
+  install -d -o root -g root -m 0700 "$dir"
+  # A partial certificate/key pair is not reusable. Validate the private key,
+  # certificate and public-key match before preserving the pair.
+  if [[ -s $cert && -s $key && $FORCE_CONFIG != 1 ]] && openssl x509 -in "$cert" -noout -checkip "$PUBLIC_HOST" -checkend 86400 >/dev/null 2>&1 &&
+     openssl pkey -in "$key" -noout >/dev/null 2>&1 &&
+     [[ $(openssl x509 -in "$cert" -pubkey -noout | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}') == $(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}') ]]; then
+    log "TLS certificate and private key are valid and match; preserving both"
   else
-    backup_once "$dir/tls.crt"
-    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -keyout "$dir/tls.key" \
-      -out "$dir/tls.crt" -subj "/CN=$PUBLIC_HOST" -addext "subjectAltName=IP:$PUBLIC_HOST" 2>/dev/null
-    chmod 600 "$dir/tls.key" "$dir/tls.crt"
-    log "self-signed сертификат с IP SAN = $PUBLIC_HOST (в ссылке обязан быть insecure=1 и pinSHA256)"
+    backup_once "$cert"; backup_once "$key"
+    cert_tmp=$(mktemp "$dir/.tls.crt.XXXXXX")
+    key_tmp=$(mktemp "$dir/.tls.key.XXXXXX")
+    if ! openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -keyout "$key_tmp" \
+      -out "$cert_tmp" -subj "/CN=$PUBLIC_HOST" -addext "subjectAltName=IP:$PUBLIC_HOST" 2>/dev/null; then
+      rm -f "$cert_tmp" "$key_tmp"; abort "failed to generate Hysteria2 TLS certificate/key"
+    fi
+    chown root:root "$cert_tmp" "$key_tmp"; chmod 0600 "$cert_tmp" "$key_tmp"
+    mv -f "$key_tmp" "$key"; mv -f "$cert_tmp" "$cert"
+    tls_changed=1
+    restart_required=1
+    log "generated matching self-signed TLS certificate/key with IP SAN=$PUBLIC_HOST"
   fi
+
   if [[ -s $conf && $FORCE_CONFIG != 1 ]]; then
-    log "$conf уже есть — не трогаю"
+    # Existing config is authoritative on reruns. Recover companion secret files
+    # from it if an earlier interrupted run did not persist them.
+    obfs=$(awk '/^obfs:[[:space:]]*$/{inside=1;next} inside && /^[^[:space:]]/{inside=0} inside && /^[[:space:]]+password:[[:space:]]*/{sub(/^[[:space:]]+password:[[:space:]]*/, ""); gsub(/^["\047]|["\047]$/, ""); print; exit}' "$conf")
+    stats=$(awk '/^trafficStats:[[:space:]]*$/{inside=1;next} inside && /^[^[:space:]]/{inside=0} inside && /^[[:space:]]+secret:[[:space:]]*/{sub(/^[[:space:]]+secret:[[:space:]]*/, ""); gsub(/^["\047]|["\047]$/, ""); print; exit}' "$conf")
+    stats_port=$(awk '/^trafficStats:[[:space:]]*$/{inside=1;next} inside && /^[^[:space:]]/{inside=0} inside && /^[[:space:]]+listen:[[:space:]]*/{sub(/^[[:space:]]+listen:[[:space:]]*/, ""); sub(/^.*:/, ""); gsub(/["\047]/, ""); print; exit}' "$conf")
+    config_port=$(awk '/^listen:[[:space:]]*/{sub(/^listen:[[:space:]]*/, ""); sub(/^.*:/, ""); gsub(/["\047]/, ""); print; exit}' "$conf")
+    [[ -n $obfs && -n $stats && $stats_port =~ ^[0-9]+$ && $config_port =~ ^[0-9]+$ ]] || abort "Existing Hysteria2 config is incomplete: listen, obfs or trafficStats secrets are missing"
+    [[ $obfs != __OBFS_PASSWORD__ && $stats != __STATS_SECRET__ ]] || abort "Existing Hysteria2 config contains unresolved placeholders"
+    printf '%s' "$obfs" > "$obfs_file.tmp"; chmod 0600 "$obfs_file.tmp"; mv -f "$obfs_file.tmp" "$obfs_file"
+    printf '%s' "$stats" > "$stats_file.tmp"; chmod 0600 "$stats_file.tmp"; mv -f "$stats_file.tmp" "$stats_file"
+    if [[ $stats_port != "$HY2_STATS_PORT" ]]; then
+      log "Preserving existing Traffic Stats port 127.0.0.1:$stats_port instead of requested $HY2_STATS_PORT"
+    fi
+    HY2_STATS_PORT=$stats_port
+    log "Existing Hysteria2 config validated; config and embedded secrets preserved"
   else
     backup_once "$conf"
-    local obfs stats
-    obfs=$(openssl rand -base64 32); stats=$(openssl rand -hex 32)
-    sed -e "s|:__HY2_PORT__|:${HY2_PORT}|" \
-        -e "s|__PANEL_AUTH_URL__|http://127.0.0.1:${PANEL_PORT}/authenticate|" \
-        -e "s|__MASQUERADE_URL__|https://${TLS_DOMAIN}/|" \
-        -e "s|__OBFS_PASSWORD__|${obfs}|" -e "s|__STATS_SECRET__|${stats}|" \
-        "$SRC_DIR/host-agent/hysteria/config.yaml.example" > "$conf"
-    chmod 600 "$conf"; unset obfs
-    printf '%s' "$stats" > "$SECRETS_DIR/hy2-stats-secret"; chmod 600 "$SECRETS_DIR/hy2-stats-secret"
-    unset stats
+    obfs=$(openssl rand -hex 32); stats=$(openssl rand -hex 32)
+    printf '%s' "$obfs" > "$obfs_file.tmp"; chmod 0600 "$obfs_file.tmp"; mv -f "$obfs_file.tmp" "$obfs_file"
+    printf '%s' "$stats" > "$stats_file.tmp"; chmod 0600 "$stats_file.tmp"; mv -f "$stats_file.tmp" "$stats_file"
+    conf_tmp=$(mktemp "$dir/.config.yaml.XXXXXX")
+    sed -e "s|__HY2_PORT__|${HY2_PORT}|g" \
+        -e "s|__HY2_STATS_PORT__|${HY2_STATS_PORT}|g" \
+        -e "s|__PANEL_AUTH_URL__|http://127.0.0.1:${PANEL_PORT}/authenticate|g" \
+        -e "s|__MASQUERADE_URL__|https://${TLS_DOMAIN}/|g" \
+        -e "s|__OBFS_PASSWORD__|${obfs}|g" -e "s|__STATS_SECRET__|${stats}|g" \
+        "$SRC_DIR/host-agent/hysteria/config.yaml.example" > "$conf_tmp"
+    if grep -Eq '__[A-Z0-9_]+__' "$conf_tmp"; then rm -f "$conf_tmp"; abort "Hysteria2 template contains unresolved placeholders"; fi
+    chown root:root "$conf_tmp"; chmod 0600 "$conf_tmp"; mv -f "$conf_tmp" "$conf"
+    restart_required=1
+    unset obfs stats
+    log "Created new Hysteria2 config with fresh independent obfs and stats secrets"
   fi
-  install -m 644 "$SRC_DIR/host-agent/hysteria/hysteria-server.service" /etc/systemd/system/hysteria-server.service
+
+  config_port=$(awk '/^listen:[[:space:]]*/{sub(/^listen:[[:space:]]*/, ""); sub(/^.*:/, ""); gsub(/["\047]/, ""); print; exit}' "$conf")
+  stats_port=$(awk '/^trafficStats:[[:space:]]*$/{inside=1;next} inside && /^[^[:space:]]/{inside=0} inside && /^[[:space:]]+listen:[[:space:]]*/{sub(/^[[:space:]]+listen:[[:space:]]*/, ""); sub(/^.*:/, ""); gsub(/["\047]/, ""); print; exit}' "$conf")
+  [[ $config_port =~ ^[0-9]+$ ]] && (( 10#$config_port >= 1 && 10#$config_port <= 65535 )) || abort "Invalid Hysteria2 listen port in $conf"
+  [[ $stats_port =~ ^[0-9]+$ ]] && (( 10#$stats_port >= 1024 && 10#$stats_port <= 65535 )) || abort "Invalid Traffic Stats port in $conf"
+  (( stats_port != PANEL_PORT && stats_port != 9091 )) || abort "Configured Traffic Stats port conflicts with panel or Telemt API"
+  grep -q "^[[:space:]]*listen: 127.0.0.1:${stats_port}$" "$conf" || abort "Traffic Stats must listen only on 127.0.0.1"
+  grep -q '^  type: http$' "$conf" || abort "Hysteria2 auth type must be HTTP"
+  grep -q "^[[:space:]]*url: http://127.0.0.1:${PANEL_PORT}/authenticate$" "$conf" || abort "Hysteria2 HTTP auth URL does not match the local panel endpoint"
+  HY2_PORT=$config_port
+  HY2_STATS_PORT=$stats_port
+  local hysteria_pid
+  hysteria_pid=$(systemctl show -p MainPID --value hysteria-server.service 2>/dev/null || true)
+  if ss -lunH "sport = :$HY2_PORT" | grep -q .; then
+    [[ "$hysteria_pid" =~ ^[1-9][0-9]*$ ]] && ss -lunpH "sport = :$HY2_PORT" | grep -Fq "pid=$hysteria_pid," ||
+      abort "Hysteria2 UDP port $HY2_PORT is occupied by another process"
+  fi
+  if ss -ltnH "sport = :$HY2_STATS_PORT" | grep -q .; then
+    [[ "$hysteria_pid" =~ ^[1-9][0-9]*$ ]] && ss -ltnpH "sport = :$HY2_STATS_PORT" | grep -Fq "pid=$hysteria_pid," ||
+      abort "Hysteria2 Traffic Stats TCP port $HY2_STATS_PORT is occupied by another process"
+  fi
+
+  install -o root -g root -m 0644 "$SRC_DIR/host-agent/hysteria/hysteria-server.service" /etc/systemd/system/hysteria-server.service
   systemctl daemon-reload
   systemctl enable hysteria-server.service >/dev/null 2>&1
-  systemctl restart hysteria-server.service
+  if ! systemctl is-active --quiet hysteria-server.service || [[ $FORCE_CONFIG == 1 || $restart_required == 1 || $tls_changed == 1 ]]; then
+    systemctl restart hysteria-server.service
+  else
+    log "Hysteria2 is already active and unchanged; restart skipped"
+  fi
   conf_set HYSTERIA_CONFIG "$conf"
-  conf_set HYSTERIA_CERT "$dir/tls.crt"
+  conf_set HYSTERIA_CERT "$cert"
   conf_set HYSTERIA_SERVICE hysteria-server
-  conf_set HYSTERIA_SNI "$TLS_DOMAIN"
+  local hysteria_sni="$TLS_DOMAIN"
+  if [[ $FORCE_CONFIG != 1 && -s $AGENT_CONF ]]; then
+    local saved_sni
+    saved_sni=$(awk -F= '$1 == "HYSTERIA_SNI" {sub(/^[^=]*=/, ""); print; exit}' "$AGENT_CONF")
+    [[ -z $saved_sni ]] || hysteria_sni=$saved_sni
+  fi
+  conf_set HYSTERIA_SNI "$hysteria_sni"
   conf_set HYSTERIA_STATS_URL "http://127.0.0.1:${HY2_STATS_PORT}"
-  conf_set HYSTERIA_STATS_SECRET "$(cat "$SECRETS_DIR/hy2-stats-secret")"
+  conf_set HYSTERIA_STATS_SECRET "$(cat "$stats_file")"
   restart_agent
 }
+
 verify_hysteria() {
-  ck "служба активна"                   unit_active hysteria-server
-  ck "служба включена"                   unit_enabled hysteria-server
-  ck "слушает udp/$HY2_PORT"             waits udp "$HY2_PORT"
-  ck "config.yaml 0600"                  test "$(stat -c %a /etc/hysteria/config.yaml)" = 600
-  ck "авторизация строго на loopback"    bash -c "grep -q 'http://127.0.0.1:$PANEL_PORT/authenticate' /etc/hysteria/config.yaml"
-  ck "Traffic Stats отвечает 200"        is_http HYSTERIA_STATS_SECRET "http://127.0.0.1:$HY2_STATS_PORT/online" 200
+  ck "Hysteria2 service active"          unit_active hysteria-server
+  ck "Hysteria2 service enabled"         unit_enabled hysteria-server
+  ck "Hysteria2 listens on UDP/$HY2_PORT" waits udp "$HY2_PORT"
+  ck "config.yaml mode 0600"             test "$(stat -c %a /etc/hysteria/config.yaml)" = 600
+  ck "TLS certificate valid"             openssl x509 -in /etc/hysteria/tls.crt -noout
+  ck "TLS private key valid"             openssl pkey -in /etc/hysteria/tls.key -noout
+  ck "HTTP auth is loopback-only"        bash -c "grep -q 'http://127.0.0.1:$PANEL_PORT/authenticate' /etc/hysteria/config.yaml"
+  ck "Traffic Stats listens on loopback" bash -c "grep -q 'listen: 127.0.0.1:$HY2_STATS_PORT' /etc/hysteria/config.yaml"
+  ck "Traffic Stats API returns 200"     is_http HYSTERIA_STATS_SECRET "http://127.0.0.1:$HY2_STATS_PORT/online" 200
 }
 
-# ---------------------------------------------------------------- этап telemt
 stage_telemt() {
   note "этап telemt: MTProto-движок $TELEMT_VERSION на tcp/$TELEMT_PORT, Control API $TELEMT_API"
   local bin=/bin/telemt conf=/etc/telemt/telemt.toml

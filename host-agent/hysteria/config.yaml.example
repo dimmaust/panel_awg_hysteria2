@@ -30,5 +30,5 @@ masquerade:
     url: __MASQUERADE_URL__
     rewriteHost: true
 trafficStats:
-  listen: 127.0.0.1:9999
+  listen: 127.0.0.1:__HY2_STATS_PORT__
   secret: __STATS_SECRET__
