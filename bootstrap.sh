@@ -482,6 +482,7 @@ stage_panel() {
       abort "Panel TCP port $PANEL_PORT belongs to a process other than awg-panel.service (PID $panel_pid)"
     log "Panel TCP port $PANEL_PORT is already owned by awg-panel.service (PID $panel_pid); rerun allowed"
   fi
+  secret "логин администратора: ${ADMIN_LOGIN}"
   if [[ ! -s $pwfile ]]; then
     openssl rand -base64 18 > "$pwfile"; chmod 600 "$pwfile"
     ADMIN_PASSWORD_FRESH=1

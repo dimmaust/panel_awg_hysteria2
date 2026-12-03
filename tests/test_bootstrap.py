@@ -535,6 +535,7 @@ def test_secrets_leave_the_script_only_through_files_and_environment() -> None:
     assert "./install-rust-production.sh" in body
     assert "./install.sh" not in body
     assert 'chmod 600 "$pwfile"' in body
+    assert 'secret "логин администратора: ${ADMIN_LOGIN}"' in body
     # пароль установщика показывается оператору — но только в терминал этого запуска и только
     # в момент генерации; в $LOG_FILE (0600, но переживает перезагрузку) секрета быть не должно
     assert re.search(r'^\s+secret "пароль администратора: \$\(cat "\$pwfile"\)"', body, re.M)
