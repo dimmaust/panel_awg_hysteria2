@@ -2,7 +2,7 @@
 Description=AWG Console native Rust web panel
 After=network-online.target awg-panel-agent.service
 Wants=network-online.target
-Requires=awg-panel-agent.service
+Wants=awg-panel-agent.service
 
 [Service]
 Type=simple

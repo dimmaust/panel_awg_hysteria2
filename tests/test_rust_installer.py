@@ -64,6 +64,8 @@ def test_production_installer_installs_production_units_not_staging_units() -> N
     assert '"$ROOT/host-agent/awg-panel-agent-rust.service"' not in INSTALLER
     assert '"$ROOT/deploy/awg-panel-rust.service"' not in INSTALLER
     assert 'EnvironmentFile=/etc/awg-panel/panel.env' in PANEL_UNIT
+    assert 'Wants=awg-panel-agent.service' in PANEL_UNIT
+    assert 'Requires=awg-panel-agent.service' not in PANEL_UNIT
     assert 'Environment=AGENT_CONFIG=/etc/awg-panel/agent.conf' in AGENT_UNIT
     assert 'ExecStart=/usr/local/bin/host-agent --apply' in PEERS_UNIT
     assert 'After=awg-quick@awg0.service' in PEERS_UNIT
