@@ -13,11 +13,9 @@
 #   sudo ./bootstrap.sh --skip mtproxyl         пропустить этап
 #   sudo ./bootstrap.sh --force-config          пересоздать узловые конфиги (старые — в .bak)
 #
-#   OPERATOR_IPS можно не передавать: в терминале этап fail2ban спросит адреса для ignoreip по одному
-#   на строку (IPv4 или CIDR). Спрашивает, а не угадывает: узел не знает, с каких адресов в него входят
-#   сегодня и завтра, и привязываться к адресу подключения не должен.
-#   Без терминала — из pipe или CI — спросить негде, и тогда OPERATOR_IPS обязателен: этап fail2ban
-#   отказывается стартовать, чтобы не оставить вас же под баном.
+#   Full installs ask for a permanent operator IP (OPERATOR_STATIC_IP) before changing the host.
+#   Optional temporary/work IPs are entered separately or supplied as OPERATOR_EXTRA_IPS.
+#   Unattended installs must pass OPERATOR_STATIC_IP explicitly; SSH_CLIENT is never trusted implicitly.
 #
 #   В конце полного прогона печатается блок доступа: адрес панели, логин, пароль (только если он
 #   создан этим прогоном), предупреждение обязательной смены и путь, где пароль можно перечитать.
@@ -52,7 +50,9 @@ HY2_STATS_PORT=${HY2_STATS_PORT:-9999}
 TELEMT_PORT=${TELEMT_PORT:-443}
 TELEMT_API=${TELEMT_API:-127.0.0.1:9091}
 TLS_DOMAIN=${TLS_DOMAIN:-www.bing.com}
-OPERATOR_IPS=${OPERATOR_IPS:-}
+OPERATOR_STATIC_IP=${OPERATOR_STATIC_IP:-}
+OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS:-${OPERATOR_IPS:-}}
+OPERATOR_IPS=
 UPLINK=${UPLINK:-}
 PUBLIC_HOST=${PUBLIC_HOST:-}
 FORCE_CONFIG=${FORCE_CONFIG:-0}
@@ -169,26 +169,58 @@ detect_uplink() {
   [[ -n $PUBLIC_HOST ]] || abort "на $UPLINK нет IPv4 — задайте PUBLIC_HOST=..."
 }
 
-# Белый список — только ввод оператора. Никаких предположений о том, кто ставит узел: адрес
-# подключения (SSH_CLIENT, who -m) и egress узла (его отвечают внешние сервисы определения адреса)
-# описывают текущий канал, а не человека. Узел не знает, с каких адресов в него войдут завтра, а
-# молча подставленный адрес — вечный пропуск без банов тому, кому он достанется из пула провайдера.
-ask_operator_ips() {
-  local entry
-  printf '  Адреса для ignoreip fail2ban: IPv4 или CIDR, по одному на строку.\n'
-  printf '  Впишите те, с которых вы входите в панель и по SSH, и свою сеть целиком, если её банит.\n'
-  printf '  Узел их не угадывает: без белого списка второй неверный вход за час — бан на 30 минут,\n'
-  printf '  а второй бан за сутки — навсегда, разблокировка только с консоли хостера.\n'
-  while printf '  ещё адрес: ' && read -r entry; do
-    [[ -n $entry ]] || break
-    OPERATOR_IPS="${OPERATOR_IPS:+$OPERATOR_IPS }$entry"
-  done
-  if [[ -n $OPERATOR_IPS ]]; then log "OPERATOR_IPS по опросу: $OPERATOR_IPS"; fi
-  return 0
+# The permanent operator address is explicit input. Never infer it from SSH_CLIENT or the
+# current egress address: those identify a connection, not the administrator stable address.
+validate_operator_ip() {
+  python3 - "$1" <<'PYVALIDATE'
+import ipaddress
+import sys
+try:
+    network = ipaddress.ip_network(sys.argv[1], strict=False)
+    if network.prefixlen == 0 or network.network_address.is_unspecified or network.network_address.is_multicast:
+        raise ValueError("non-routable operator network")
+except ValueError:
+    raise SystemExit(1)
+PYVALIDATE
 }
 
-# Значения Authorization берутся из agent.conf по имени ключа и подаются curl через --config из
-# process substitution: токен не попадает ни в argv (видно в ps), ни в вывод. Тот же приём, что в §13.3.
+collect_operator_ips() {
+  local entry can_prompt=0
+  local -a extra_entries=()
+  if [[ -z $OPERATOR_STATIC_IP || -z $OPERATOR_EXTRA_IPS ]]; then
+    if [[ -t 0 ]]; then
+      exec 3<&0
+      can_prompt=1
+    elif { exec 3<>/dev/tty; } 2>/dev/null; then
+      can_prompt=1
+    elif [[ -z $OPERATOR_STATIC_IP ]]; then
+      abort "OPERATOR_STATIC_IP is required without a terminal; pass the permanent operator IP explicitly"
+    fi
+  fi
+  if [[ -z $OPERATOR_STATIC_IP ]]; then
+    (( can_prompt == 1 )) || abort "permanent operator IP is required before installation"
+    printf '  Постоянный внешний IP администратора (IPv4/IPv6 или CIDR): ' >&3
+    IFS= read -r OPERATOR_STATIC_IP <&3 || OPERATOR_STATIC_IP=""
+  fi
+  [[ -n $OPERATOR_STATIC_IP ]] || abort "permanent operator IP is required before installation"
+  validate_operator_ip "$OPERATOR_STATIC_IP" || abort "invalid OPERATOR_STATIC_IP: '$OPERATOR_STATIC_IP'"
+  if [[ -z $OPERATOR_EXTRA_IPS && $can_prompt == 1 ]]; then
+    printf '  Дополнительные временные/рабочие IP/CIDR (через пробел или запятую; Enter — пропустить): ' >&3
+    IFS= read -r OPERATOR_EXTRA_IPS <&3 || OPERATOR_EXTRA_IPS=""
+  fi
+  OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS//,/ }
+  read -r -a extra_entries <<< "$OPERATOR_EXTRA_IPS"
+  OPERATOR_IPS=$OPERATOR_STATIC_IP
+  for entry in "${extra_entries[@]}"; do
+    validate_operator_ip "$entry" || abort "invalid additional operator IP/CIDR: '$entry'"
+    [[ " $OPERATOR_IPS " == *" $entry "* ]] || OPERATOR_IPS+=" $entry"
+  done
+  log "permanent operator IP validated; additional IPs: ${OPERATOR_EXTRA_IPS:-none}"
+  if (( can_prompt == 1 )); then exec 3>&- 3<&-; fi
+}
+
+# Authorization values are read from agent.conf and passed to curl through process substitution.
+# The token is kept out of argv and command output.
 token_url_code() { # <ключ agent.conf> <url>
   local token
   token=$(sed -n "s/^$1=//p" "$AGENT_CONF" | tail -n1)
@@ -776,19 +808,11 @@ verify_mtproxyl() {
 # ---------------------------------------------------------------- этап fail2ban
 stage_fail2ban() {
   note "этап fail2ban: sshd + панель + Hysteria2 + recidive (лестница: 2 неудачи → 30 минут)"
-  if [[ -z $OPERATOR_IPS ]]; then
-    # Из pipe (ssh -T без pty, CI, `curl | bash`) спросить негде: read вернул бы EOF и этап
-    # ушёл в бан-политику без белого списка. Поэтому без терминала — прежнее поведение.
-    [[ -t 0 ]] || abort "OPERATOR_IPS пуст, а stdin не терминал — спросить негде. Запустите ./bootstrap.sh в терминале: этап fail2ban спросит адреса для ignoreip по одному на строку. Или передайте явно: OPERATOR_IPS=203.0.113.10 sudo -E ./bootstrap.sh --stage fail2ban"
-    ask_operator_ips
-  fi
-  [[ -n $OPERATOR_IPS ]] || abort "OPERATOR_IPS пуст. Без своего адреса в ignoreip первая опечатка с домашнего адреса = бан на 30 минут, второй бан за сутки = DROP навсегда. Возьмите адрес дома (curl -4 https://ifconfig.co) и повторите: OPERATOR_IPS=203.0.113.10 sudo -E ./bootstrap.sh --stage fail2ban"
-  # Значение из чужой подсказки вставляют буквально, вместе с угловыми скобками. В ignoreip такая
-  # запись не запрещает бан, а просто ничего не игнорирует: оператор с maxretry=2 банит сам себя.
+  [[ -n $OPERATOR_STATIC_IP ]] || abort "OPERATOR_STATIC_IP is required"
+  [[ -n $OPERATOR_IPS ]] || OPERATOR_IPS=$OPERATOR_STATIC_IP
   local entry
   for entry in ${OPERATOR_IPS//,/ }; do
-    [[ $entry =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]] ||
-      abort "OPERATOR_IPS='$OPERATOR_IPS': '$entry' не IPv4 и не CIDR. Нужен ваш реальный egress-адрес, без скобок и слов"
+    validate_operator_ip "$entry" || abort "invalid operator IP/CIDR: '$entry'"
   done
   command -v fail2ban-client >/dev/null 2>&1 || abort "fail2ban не установлен (apt-get install fail2ban)"
   install -d -m 755 /etc/fail2ban/jail.d /etc/fail2ban/filter.d
@@ -816,7 +840,8 @@ stage_fail2ban() {
      ! grep -q 'managed by awg-panel native installer' /etc/fail2ban/jail.d/awg-panel.local; then
     abort "/etc/fail2ban/jail.d/awg-panel.local существует и не принадлежит native installer"
   fi
-  sed -e "s|__OPERATOR_IPS__|${OPERATOR_IPS} ${PUBLIC_HOST}|" \
+  sed -e "s|__OPERATOR_STATIC_IP__|${OPERATOR_STATIC_IP}|g" \
+      -e "s|__OPERATOR_IPS__|${OPERATOR_IPS} ${PUBLIC_HOST}|g" \
     "$SRC_DIR/host-agent/fail2ban-native/awg-panel.local.example" > /etc/fail2ban/jail.d/awg-panel.local
   chmod 600 /etc/fail2ban/jail.d/awg-panel.local
   systemctl enable --now fail2ban
@@ -832,17 +857,15 @@ verify_fail2ban() {
   ck "адрес узла в ignoreip панели"         bash -c "fail2ban-client get awg-panel ignoreip | grep -qF '$PUBLIC_HOST'"
   ck "jail awg-panel ограничивает TCP-порт панели" fail2ban_port_matches awg-panel "$PANEL_PORT"
   ck "jail awg-hy2 ограничивает UDP-порт"          fail2ban_port_matches awg-hy2 "$HY2_PORT"
-  # Jail sshd наследует ignoreip из [DEFAULT], и проверка «адрес узла в ignoreip панели» про самого
-  # оператора ничего не говорит: на 09.11 в ignoreip лежал плейсхолдер, а оператор улетел в бан со
-  # своими же клиентами. Сравнивать имеет смысл только когда OPERATOR_IPS передан.
-  if [[ -n $OPERATOR_IPS ]]; then
-    local entry
-    for entry in ${OPERATOR_IPS//,/ }; do
-      ck "оператор $entry в ignoreip sshd"  bash -c "fail2ban-client get sshd ignoreip | grep -qF '$entry'"
-    done
-  fi
-}
+  # sshd inherits ignoreip from [DEFAULT], so verify the permanent and optional operator
+  # addresses against the effective sshd jail configuration.
+  ck "permanent operator IP in sshd ignoreip" bash -c "fail2ban-client get sshd ignoreip | grep -qF '$OPERATOR_STATIC_IP'"
+  local entry
+  for entry in ${OPERATOR_IPS//,/ }; do
+    ck "operator $entry in sshd ignoreip" bash -c "fail2ban-client get sshd ignoreip | grep -qF '$entry'"
+  done
 
+}
 # ---------------------------------------------------------------- итог прогона
 print_access() {
   # Отдельный блок в конце: пароль печатается на этапе panel, а после него идут ещё этапы —
@@ -915,7 +938,6 @@ main() {
     shift
   done
   require_root; prepare_paths; require_platform
-  if [[ $mode != check ]]; then prepare_system_updates; fi
   [[ $PANEL_BIND == 0.0.0.0 ]] || abort "панель обязана слушать 0.0.0.0 для прямого внешнего доступа"
   [[ $PANEL_PORT =~ ^[0-9]+$ ]] && (( 10#$PANEL_PORT >= 1024 && 10#$PANEL_PORT <= 65535 )) || abort "PANEL_PORT должен быть в диапазоне 1024–65535"
   case $PANEL_PORT in 22|80|443|9091|9999) abort "TCP-порт панели $PANEL_PORT зарезервирован другим сервисом" ;; esac
@@ -926,6 +948,8 @@ main() {
   for sk in "${skip_list[@]:-}"; do
     [[ -z $sk || " ${STAGES[*]} " == *" $sk "* ]] || abort "нет этапа $sk в списке пропуска; есть: ${STAGES[*]}"
   done
+  if [[ -z $only || $only == fail2ban ]]; then collect_operator_ips; fi
+  prepare_system_updates
   log "узел $PUBLIC_HOST на $UPLINK: панель :$PANEL_PORT, awg udp/$AWG_PORT, hy2 udp/$HY2_PORT, mtproto tcp/$TELEMT_PORT"
   local s
   for s in "${STAGES[@]}"; do

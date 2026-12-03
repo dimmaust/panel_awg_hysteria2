@@ -98,8 +98,7 @@ def test_host_updates_are_checked_and_confirmed_before_install_stages() -> None:
     assert 'log "/dev/tty' in body
     assert "apt-get -y full-upgrade" not in code(func_body("stage_base"))
     main = func_body("main")
-    assert main.index("require_platform") < main.index("prepare_system_updates") < main.index("detect_uplink")
-    assert "if [[ $mode != check ]]" in main
+    assert main.index("require_platform") < main.index("detect_uplink") < main.index("collect_operator_ips") < main.index("prepare_system_updates")
 
 def test_foreign_code_is_pinned_by_hash() -> None:
     for name in ("TELEMT_SHA256", "HYSTERIA_SHA256", "MTPROXYL_INSTALLER_SHA256"):
@@ -362,11 +361,10 @@ def test_third_party_installer_does_not_inherit_the_script_umask() -> None:
 
 
 def test_operator_address_is_required_in_the_sshd_ignoreip() -> None:
-    """Проверка ignoreip панели молчит про sshd: именно так оператор сел в бан со своими клиентами."""
     body = code(func_body("verify_fail2ban"))
-    assert re.search(r'\[\[ -n \$OPERATOR_IPS \]\]', body), "адрес оператора в sshd не сверяется"
+    assert "permanent operator IP in sshd ignoreip" in body
     assert 'fail2ban-client get sshd ignoreip | grep -qF' in body
-
+    assert "$OPERATOR_STATIC_IP" in body
 
 def test_fail2ban_port_verification_uses_effective_config_not_unsupported_getter() -> None:
     helper = code(func_body("fail2ban_port_matches"))
@@ -410,59 +408,59 @@ def test_listener_checks_wait_for_the_process() -> None:
 
 
 def test_operator_ips_is_an_address_not_a_placeholder() -> None:
-    """Подсказку `'<ваш egress>'` вставляют в команду буквально; в ignoreip она не защищает, а пустая."""
-    body = code(func_body("stage_fail2ban"))
-    assert "[[ $entry =~ ^([0-9]{1,3}" in body, "формат OPERATOR_IPS не проверяется"
+    body = code(func_body("validate_operator_ip"))
+    assert "ipaddress.ip_network" in body
+    stage = code(func_body("stage_fail2ban"))
+    assert 'validate_operator_ip \"$entry\"' in stage
+    for text in (BOOTSTRAP, (ROOT / "install-online.sh").read_text("utf-8")):
+        assert "188.116.156.214" not in text
+        assert "185.48.251.203" not in text
     for text in (BOOTSTRAP, (ROOT / "README.md").read_text("utf-8"),
                  (ROOT / "docs" / "deploy-aeza.md").read_text("utf-8")):
-        assert "ваш egress" not in text, "плейсхолдер вместо адреса — его копируют в команду"
-
+        assert "??? egress" not in text
 
 def test_fail2ban_stage_refuses_to_lock_the_operator_out() -> None:
-    """Лестница maxretry=2: одна опечатка с домашнего адреса = 30 минут бана, поэтому без OPERATOR_IPS этап не стартует."""
     body = code(func_body("stage_fail2ban"))
-    assert re.search(r'\[\[ -n \$OPERATOR_IPS \]\] \|\| abort', body)
+    assert "[[ -n $OPERATOR_STATIC_IP ]] || abort" in body
+    assert "validate_operator_ip" in body
+    assert "__OPERATOR_STATIC_IP__" in body
     assert "__OPERATOR_IPS__" in body
+    assert "chmod 600 /etc/fail2ban/jail.d/awg-panel.local" in body
+    native = (ROOT / "host-agent" / "fail2ban-native" / "awg-panel.local.example").read_text("utf-8")
+    assert "Permanent operator address entered during installation: __OPERATOR_STATIC_IP__" in native
+    assert native.splitlines()[-1].startswith("operator_ip = __OPERATOR_IPS__")
     assert LOCAL_JAIL.splitlines()[-1].startswith("operator_ip = __OPERATOR_IPS__")
-    assert re.search(r"chmod 600 /etc/fail2ban/jail\.d/awg-panel\.local\b", body)
     for local in (ROOT / "host-agent" / "fail2ban" / "jail.d").glob("*.local.example"):
         stem = local.name[: -len(".local.example")]
-        assert (local.parent / f"{stem}.conf").exists(), f"{local.name}: под него нечем управлять"
+        assert (local.parent / f"{stem}.conf").exists(), f"{local.name}: no matching jail config"
     assert "%(operator_ip)s" in (ROOT / "host-agent" / "fail2ban" / "jail.d" / "awg-panel.conf").read_text("utf-8")
 
-
 def test_fail2ban_stage_asks_for_the_operator_addresses_in_a_terminal() -> None:
-    """OPERATOR_IPS больше не нужен для ручного запуска: этап спрашивает сам — и только там,
-    где есть терминал. Из pipe (`ssh -T`, CI) read вернул бы EOF, и этап ушёл бы в бан-политику
-    без белого списка, поэтому не-терминал по-прежнему отказывается стартовать."""
-    body = code(func_body("stage_fail2ban"))
-    assert re.search(r'\[\[ -t 0 \]\] \|\| abort', body), "без терминала этап читает из stdin, чего нельзя"
-    assert "ask_operator_ips" in body, "адреса не спрашиваются"
-    assert body.index("ask_operator_ips") < body.index("for entry in"), "ответы опроса не проходят валидацию"
-    assert re.search(r'\[\[ -n \$OPERATOR_IPS \]\] \|\| abort', body), "пустой ответ опроса не остановил бы этап"
-
-    ask = code(func_body("ask_operator_ips"))
-    assert re.search(r"while printf .*&& read -r entry", ask), "EOF в цикле адресов = бесконечный цикл"
-    assert "${OPERATOR_IPS:+$OPERATOR_IPS }" in ask, "ignoreip разбирает список через пробел, а не через запятую"
-
-    # значение из окружения оператор вправе написать и через запятую — в .local оно должно уйти пробелами
-    body = code(func_body("stage_fail2ban"))
-    assert "OPERATOR_IPS=${OPERATOR_IPS//,/ }" in body, "запятая уехала бы в ignoreip склеенным токеном"
-    assert body.index("OPERATOR_IPS=${OPERATOR_IPS//,/ }") < body.index("__OPERATOR_IPS__")
-
+    main = code(func_body("main"))
+    assert "collect_operator_ips" in main
+    assert main.index("collect_operator_ips") < main.index("prepare_system_updates")
+    collect = code(func_body("collect_operator_ips"))
+    assert "OPERATOR_STATIC_IP" in collect and "OPERATOR_EXTRA_IPS" in collect
+    assert "exec 3<>/dev/tty" in collect
+    assert "read -r OPERATOR_STATIC_IP" in collect
+    assert "read -r OPERATOR_EXTRA_IPS" in collect
+    assert "OPERATOR_IPS=$OPERATOR_STATIC_IP" in collect
+    assert "OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS//,/ }" in collect
+    assert "SSH_CLIENT" not in collect and "who -m" not in collect
+    online = (ROOT / "install-online.sh").read_text("utf-8")
+    assert 'OPERATOR_STATIC_IP="${OPERATOR_STATIC_IP:-}"' in online
+    assert 'OPERATOR_EXTRA_IPS="${OPERATOR_EXTRA_IPS:-}"' in online
 
 def test_the_survey_asks_and_never_guesses_the_operator_address() -> None:
-    """Узел не знает, с каких адресов в него входят сегодня и завтра, поэтому адрес подключения
-    (SSH_CLIENT, `who -m`) и egress узла не имеют права попадать в ignoreip молча: подставленный
-    адрес — это вечный пропуск для чужого динамического адреса пула провайдера. Опрос спрашивает."""
-    ask = code(func_body("ask_operator_ips"))
+    collect = code(func_body("collect_operator_ips"))
     for source in ("SSH_CLIENT", "who -m", "detect_egress", "operator_peer", "PUBLIC_HOST"):
-        assert source not in ask, f"{source}: источник адреса вернулся в опрос"
-    assert re.search(r"while printf .*&& read -r entry", ask), "адреса не собираются вводом"
-    assert "OPERATOR_IPS по опросу" in ask, "собранный список не виден в логе прогона"
-    assert "detect_egress" not in BOOTSTRAP and "operator_peer" not in BOOTSTRAP, \
-        "в скрипте живёт предположение об адресе оператора"
-
+        assert source not in collect
+    assert "OPERATOR_STATIC_IP is required without a terminal" in collect
+    assert 'validate_operator_ip \"$OPERATOR_STATIC_IP\"' in collect
+    assert "OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS//,/ }" in collect
+    assert "188.116.156.214" not in BOOTSTRAP
+    assert "185.48.251.203" not in BOOTSTRAP
+    assert "detect_egress" not in BOOTSTRAP and "operator_peer" not in BOOTSTRAP
 
 def test_the_full_run_ends_with_a_credentials_block() -> None:
     """Пароль печатается на этапе panel, а после него идут ещё этапы — к концу прогона строка

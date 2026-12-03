@@ -95,7 +95,9 @@ commit-tagged GitHub Release as the latest release. The online installer verifie
 the downloaded bundle SHA-256 and archive member types/ownership/modes before
 extracting it, then verifies the embedded Rust release checksum before invoking
 the native bootstrap. It refuses to overwrite an existing panel/database and
-requires an interactive terminal for the fail2ban operator-IP allowlist.
+asks for the permanent operator IP and optional additional operator IPs before package updates.
+These addresses populate the Fail2ban `ignoreip` list. Non-interactive native bootstrap runs
+must pass `OPERATOR_STATIC_IP` explicitly.
 
 The Aeza bootstrap order is `base → awg → panel → hysteria → telemt → mtproxyl →
 fail2ban`. The panel is started before Hysteria2 because Hysteria2 authentication

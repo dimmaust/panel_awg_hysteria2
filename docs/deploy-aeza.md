@@ -2917,6 +2917,12 @@ sudo tar --no-same-owner -xzf /root/awg-panel-deployment-source.tar.gz
 sudo env AWG_PANEL_RELEASE_ARCHIVE=/opt/awg-panel-src/dist/awg-panel-rust-amd64.tar.gz ./bootstrap.sh
 ```
 
+До обновлений `apt` bootstrap обязательно запрашивает постоянный внешний IP администратора,
+затем предлагает добавить дополнительные временные/рабочие IP или CIDR.
+Все адреса попадают в Fail2ban `ignoreip` для `sshd`, панели и Hysteria2; текущий `SSH_CLIENT` автоматически не добавляется.
+Для неинтерактивного native bootstrap передавайте `OPERATOR_STATIC_IP` и при необходимости `OPERATOR_EXTRA_IPS` (список через пробел или запятую) через `sudo env`.
+
+
 На каждом запуске этапа `panel`, включая повторный, bootstrap требует архив, проверяет sidecar,
 точный список файлов и checksum каждого бинарника, затем обновляет оба файла в `target/release`
 из проверенного архива и устанавливает Rust panel/agent в `/usr/local/bin`. Существующие файлы

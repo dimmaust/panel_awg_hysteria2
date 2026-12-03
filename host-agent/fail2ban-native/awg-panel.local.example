@@ -1,3 +1,4 @@
 # managed by awg-panel native installer
+# Permanent operator address entered during installation: __OPERATOR_STATIC_IP__
 [DEFAULT]
 operator_ip = __OPERATOR_IPS__

@@ -19,7 +19,7 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 for command_name in curl sha256sum tar python3 awk install; do
     command -v "$command_name" >/dev/null 2>&1 || fail "required command is missing: $command_name"
 done
-[[ -r /dev/tty ]] || fail "an interactive terminal is required for the fail2ban operator-IP allowlist; run this command from an SSH terminal"
+[[ -r /dev/tty ]] || fail "an interactive terminal is required for the panel-port and operator-IP prompts; run this command from an SSH terminal"
 
 # The public endpoint is intentionally a direct IP:port listener. Ask for a
 # fixed port or choose one with a cryptographically secure random generator.
@@ -170,9 +170,11 @@ PY
 printf '\nBundle verified and extracted to %s. Starting native bootstrap.\n' "$INSTALL_DIR"
 printf 'The bootstrap installs the full profile (AmneziaWG + Hysteria2 + MTProto), applies Ubuntu updates, and may require a reboot if the kernel changes.\n'
 printf 'The web panel will listen on 0.0.0.0:%s and be reachable as http://PUBLIC_IP:%s/login.\n' "$PANEL_PORT" "$PANEL_PORT"
+printf 'The bootstrap asks for the permanent operator IP and optional additional IPs before installing packages.\n'
 printf 'WARNING: this direct HTTP endpoint has no TLS; login credentials and session cookies are not encrypted in transit.\n\n'
 
 PANEL_BIND=0.0.0.0 PANEL_PORT="$PANEL_PORT" AWG_PANEL_RELEASE_ARCHIVE="$embedded" \
+    OPERATOR_STATIC_IP="${OPERATOR_STATIC_IP:-}" OPERATOR_EXTRA_IPS="${OPERATOR_EXTRA_IPS:-}" \
     bash "$INSTALL_DIR/bootstrap.sh" </dev/tty
 
 printf '\nInstallation command completed. Source and verified binaries remain in %s.\n' "$INSTALL_DIR"
