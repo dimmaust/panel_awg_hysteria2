@@ -68,7 +68,9 @@ readonly TELEMT_VERSION=3.5.16
 readonly TELEMT_SHA256=e6f46b2f3becf29bfd555cec8a059e429f7c082c1af402499b3a7940cf8ebd34
 readonly HYSTERIA_VERSION=v2.13.0
 readonly HYSTERIA_SHA256=907ba8c9693edb104b20582681fb7dc15639d5b64a9cbb616a7b539190a86691
+readonly MTPROXYL_VERSION=1.7.19
 readonly MTPROXYL_INSTALLER_SHA256=0aff3ee572b2b66c38278630bf395d6361fe9257e9d469938d431f4e90c48c0b
+readonly MTPROXYL_ARCHIVE_SHA256=86ec9b8715df0b5ef3492e7a4a4b95c1e43d66940a563339723692cd110e5ac9
 readonly AMNEZIA_PPA_FINGERPRINT=75C9DD72C799870E310542E24166F2C257290828
 
 readonly STAGES=(base awg panel hysteria telemt mtproxyl fail2ban)
@@ -761,14 +763,17 @@ verify_telemt() {
 stage_mtproxyl() {
   note "этап mtproxyl: MTProxyL только как набор host-фиксов (Reanimator + Zapret2)"
   local inst=/tmp/mtproxyl-install.sh
-  curl -fsSL -o "$inst" https://raw.githubusercontent.com/Liafanx/MTProxyL/main/install.sh
+  curl -fsSL -o "$inst" "https://raw.githubusercontent.com/Liafanx/MTProxyL/v${MTPROXYL_VERSION}/install.sh"
   local actual
   actual=$(sha256sum "$inst" | awk '{print $1}')
   [[ $actual == "$MTPROXYL_INSTALLER_SHA256" ]] || abort "sha256 установщика MTProxyL = $actual, ждали $MTPROXYL_INSTALLER_SHA256. Upstream изменился: сверьте вручную и поправьте пин — непроверенный скрипт от root не запускаем"
+  local archive_sha
+  archive_sha=$(curl -fsSL "https://github.com/Liafanx/MTProxyL/releases/download/v${MTPROXYL_VERSION}/mtproxyl-${MTPROXYL_VERSION}.tar.gz.sha256" | awk 'NR == 1 {print $1}')
+  [[ $archive_sha == "$MTPROXYL_ARCHIVE_SHA256" ]] || abort "SHA-256 архива MTProxyL v${MTPROXYL_VERSION} = $archive_sha, ожидался $MTPROXYL_ARCHIVE_SHA256"
   # §14.1: без аргументов стартует мастер, где по умолчанию Manager (свой telemt, отбирание 443).
   # Аргументы после -- уходят в `mtproxyl install`, а --help завершает его до установки:
   # файлы в /opt/mtproxyl есть, мастера нет.
-  bash "$inst" -- --help >/dev/null 2>&1 || true
+  MTPROXYL_VERSION="$MTPROXYL_VERSION" bash "$inst" -- --help >/dev/null 2>&1 || true
   command -v mtproxyl >/dev/null || abort "после установщика нет команды mtproxyl"
 
   # umask 077 всего скрипта доходил и сюда: MTProxyL создал /opt/mtproxyl-zapret2 как 0700, а

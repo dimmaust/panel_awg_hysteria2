@@ -101,13 +101,26 @@ def test_host_updates_are_checked_and_confirmed_before_install_stages() -> None:
     assert main.index("require_platform") < main.index("detect_uplink") < main.index("collect_operator_ips") < main.index("prepare_system_updates")
 
 def test_foreign_code_is_pinned_by_hash() -> None:
-    for name in ("TELEMT_SHA256", "HYSTERIA_SHA256", "MTPROXYL_INSTALLER_SHA256"):
+    for name in (
+        "TELEMT_SHA256",
+        "HYSTERIA_SHA256",
+        "MTPROXYL_INSTALLER_SHA256",
+        "MTPROXYL_ARCHIVE_SHA256",
+    ):
         assert re.search(rf"^readonly {name}=[0-9a-f]{{64}}$", BOOTSTRAP, re.M), name
     assert re.search(r"^readonly AMNEZIA_PPA_FINGERPRINT=[0-9A-F]{40}$", BOOTSTRAP, re.M)
     for stage in ("stage_hysteria", "stage_telemt", "stage_mtproxyl"):
         body = code(func_body(stage))
         assert "sha256" in body, f"{stage}: скачивание без сверки хеша"
         assert not re.search(r"curl[^|]*\|\s*(?:bash|sh)\b", body), f"{stage}: чужой код выполняется из pipe"
+
+
+def test_mtproxyl_installer_and_release_are_pinned_to_the_verified_version() -> None:
+    assert re.search(r"^readonly MTPROXYL_VERSION=1\.7\.19$", BOOTSTRAP, re.M)
+    body = code(func_body("stage_mtproxyl"))
+    assert 'MTProxyL/v${MTPROXYL_VERSION}/install.sh' in body
+    assert 'mtproxyl-${MTPROXYL_VERSION}.tar.gz.sha256' in body
+    assert 'MTPROXYL_VERSION="$MTPROXYL_VERSION" bash "$inst" -- --help' in body
 
 
 def test_amnezia_ppa_is_added_only_after_the_fingerprint_matches() -> None:
