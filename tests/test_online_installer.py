@@ -30,18 +30,22 @@ def test_online_installer_verifies_release_before_extracting_or_executing() -> N
     checksum_check = INSTALLER.index('sha256sum --check --status "$ARCHIVE_NAME.sha256"')
     archive_validation = INSTALLER.index('python3 - "$archive"')
     extraction = INSTALLER.index('tar --no-same-owner --no-same-permissions -xzf "$archive"')
-    bootstrap = INSTALLER.index('bash "$INSTALL_DIR/bootstrap.sh" </dev/tty')
+    bootstrap = INSTALLER.index('bash "$INSTALL_DIR/bootstrap.sh" "$@" </dev/tty')
     assert checksum_check < archive_validation < extraction < bootstrap
     assert "member.isfile() or member.isdir()" in INSTALLER
     assert "member.uid != 0 or member.gid != 0" in INSTALLER
     assert "member.mode & 0o022" in INSTALLER
     assert "member.name" in INSTALLER and ".." in INSTALLER
     nested_validation = INSTALLER.index('python3 - "$embedded"')
-    bootstrap = INSTALLER.index('bash "$INSTALL_DIR/bootstrap.sh" </dev/tty')
+    bootstrap = INSTALLER.index('bash "$INSTALL_DIR/bootstrap.sh" "$@" </dev/tty')
     assert nested_validation < bootstrap
     assert 'names != required' in INSTALLER
     assert 'member.isfile()' in INSTALLER
     assert 'member.uid != 0 or member.gid != 0' in INSTALLER[nested_validation:]
+
+
+def test_online_installer_forwards_bootstrap_stage_options() -> None:
+    assert 'bash "$INSTALL_DIR/bootstrap.sh" "$@" </dev/tty' in INSTALLER
 
 
 def test_online_installer_refuses_to_overlay_existing_panel_state() -> None:

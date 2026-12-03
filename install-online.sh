@@ -175,6 +175,6 @@ printf 'WARNING: this direct HTTP endpoint has no TLS; login credentials and ses
 
 PANEL_BIND=0.0.0.0 PANEL_PORT="$PANEL_PORT" AWG_PANEL_RELEASE_ARCHIVE="$embedded" \
     OPERATOR_STATIC_IP="${OPERATOR_STATIC_IP:-}" OPERATOR_EXTRA_IPS="${OPERATOR_EXTRA_IPS:-}" \
-    bash "$INSTALL_DIR/bootstrap.sh" </dev/tty
+    bash "$INSTALL_DIR/bootstrap.sh" "$@" </dev/tty
 
 printf '\nInstallation command completed. Source and verified binaries remain in %s.\n' "$INSTALL_DIR"
