@@ -444,6 +444,9 @@ def test_fail2ban_stage_asks_for_the_operator_addresses_in_a_terminal() -> None:
     assert "exec 3<>/dev/tty" in collect
     assert "read -r OPERATOR_STATIC_IP" in collect
     assert "read -r OPERATOR_EXTRA_IPS" in collect
+    assert "printf '  Постоянный внешний IP администратора" in collect
+    assert "printf '  Дополнительные временные/рабочие IP/CIDR" in collect
+    assert ">&3" not in collect
     assert "OPERATOR_IPS=$OPERATOR_STATIC_IP" in collect
     assert "OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS//,/ }" in collect
     assert "SSH_CLIENT" not in collect and "who -m" not in collect

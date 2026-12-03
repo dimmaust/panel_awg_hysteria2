@@ -199,13 +199,16 @@ collect_operator_ips() {
   fi
   if [[ -z $OPERATOR_STATIC_IP ]]; then
     (( can_prompt == 1 )) || abort "permanent operator IP is required before installation"
-    printf '  Постоянный внешний IP администратора (IPv4/IPv6 или CIDR): ' >&3
+    # FD 3 may be a read-only duplicate of stdin when bootstrap is started with
+    # `bash bootstrap.sh </dev/tty`; keep prompts on stdout and use FD 3 only
+    # for input so the interactive path works in that invocation mode too.
+    printf '  Постоянный внешний IP администратора (IPv4/IPv6 или CIDR): '
     IFS= read -r OPERATOR_STATIC_IP <&3 || OPERATOR_STATIC_IP=""
   fi
   [[ -n $OPERATOR_STATIC_IP ]] || abort "permanent operator IP is required before installation"
   validate_operator_ip "$OPERATOR_STATIC_IP" || abort "invalid OPERATOR_STATIC_IP: '$OPERATOR_STATIC_IP'"
   if [[ -z $OPERATOR_EXTRA_IPS && $can_prompt == 1 ]]; then
-    printf '  Дополнительные временные/рабочие IP/CIDR (через пробел или запятую; Enter — пропустить): ' >&3
+    printf '  Дополнительные временные/рабочие IP/CIDR (через пробел или запятую; Enter — пропустить): '
     IFS= read -r OPERATOR_EXTRA_IPS <&3 || OPERATOR_EXTRA_IPS=""
   fi
   OPERATOR_EXTRA_IPS=${OPERATOR_EXTRA_IPS//,/ }
