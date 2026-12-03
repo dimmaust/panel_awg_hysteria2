@@ -136,11 +136,15 @@ prepare_system_updates() {
   # The online entrypoint may itself be started through `curl | sudo bash`.
   # Read from the controlling terminal explicitly so the pipeline stdin can
   # never suppress the confirmation prompt or consume an unrelated input.
-  if [[ -r /dev/tty && -w /dev/tty ]]; then
-    read -r -p "  Установить обновления сейчас? [Y/n]: " answer </dev/tty
+  if [[ -t 0 ]]; then
+    read -r -p "  Установить обновления сейчас? [Y/n]: " answer
+  elif { exec 3<>/dev/tty; } 2>/dev/null; then
+    printf '  Установить обновления сейчас? [Y/n]: ' >&3
+    IFS= read -r answer <&3 || answer=""
+    exec 3>&-
   else
     answer=""
-    log "/dev/tty недоступен: выбран вариант по умолчанию — установить обновления"
+    log "/dev/tty unavailable; defaulting to install updates"
   fi
 
   case "${answer,,}" in

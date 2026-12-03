@@ -92,9 +92,10 @@ def test_host_updates_are_checked_and_confirmed_before_install_stages() -> None:
     assert "apt-get -y full-upgrade" in body
     assert 'n|no)' in body
     assert '""|y|yes)' in body
-    assert '[[ -r /dev/tty && -w /dev/tty ]]' in body
-    assert 'read -r -p "  Установить обновления сейчас? [Y/n]: " answer </dev/tty' in body
-    assert "/dev/tty недоступен: выбран вариант по умолчанию — установить обновления" in body
+    assert 'elif { exec 3<>/dev/tty; } 2>/dev/null; then' in body
+    assert "printf '" in body and ">&3" in body
+    assert 'IFS= read -r answer <&3 || answer=""' in body
+    assert 'log "/dev/tty' in body
     assert "apt-get -y full-upgrade" not in code(func_body("stage_base"))
     main = func_body("main")
     assert main.index("require_platform") < main.index("prepare_system_updates") < main.index("detect_uplink")
